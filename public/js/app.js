@@ -123,17 +123,24 @@ const App = {
     setTimeout(() => el.remove(), 5000);
   },
 
+  // Escapes text AND attribute contexts (quotes included) — safe inside "..." and '...' attributes
   escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   },
 
   renderMentions(text, mentions) {
     if (!mentions || !mentions.length) return text;
     mentions.forEach(m => {
       const escaped = App.escapeHtml(m.name);
-      text = text.replace('@' + escaped, `<a href="/community?walker=${m.id}" class="mention">@${escaped}</a>`);
+      const id = parseInt(m.id, 10);
+      if (!Number.isInteger(id)) return;
+      // Function replacement: avoids `$&`-style patterns in names being interpreted
+      text = text.replace('@' + escaped, () => `<a href="/community?walker=${id}" class="mention">@${escaped}</a>`);
     });
     return text;
   },

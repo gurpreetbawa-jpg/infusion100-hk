@@ -18,17 +18,59 @@
     <ul class="navbar-links" id="navLinks"></ul>
   </nav>
 
-  <div class="container">
+  <div class="container container-wide">
     <div class="page-header">
       <h1>Participants</h1>
-      <a href="/admin/api/participants/export" class="btn btn-secondary btn-sm" id="exportCsvBtn">Export CSV</a>
+      <div class="flex gap-1" style="flex-wrap:wrap">
+        <button class="btn btn-primary btn-sm" id="whosLeftBtn">Who's left</button>
+        <button class="btn btn-outline btn-sm" id="importGroupsBtn">Import groups</button>
+        <a href="#" class="btn btn-secondary btn-sm" id="exportCsvBtn">Export CSV</a>
+      </div>
     </div>
 
     <div id="alertBox"></div>
 
-    <div class="search-bar">
-      <input type="text" id="searchInput" placeholder="Search by name or email..." oninput="debounceSearch()">
-      <button class="btn btn-primary" onclick="search()">Search</button>
+    <div class="att-summary" id="summary"></div>
+
+    <div class="att-chips" id="statusChips" role="tablist" aria-label="Check-in status"></div>
+
+    <div class="att-filters card">
+      <div class="att-filter">
+        <label for="searchInput">Search</label>
+        <input type="text" id="searchInput" class="form-control" placeholder="Name or email...">
+      </div>
+      <div class="att-filter">
+        <label for="groupFilter">Group</label>
+        <select id="groupFilter" class="form-control"></select>
+      </div>
+      <div class="att-filter">
+        <label for="walkingFilter">Walking on day</label>
+        <select id="walkingFilter" class="form-control">
+          <option value="">Everyone</option>
+          <option value="1">Walking</option>
+          <option value="0">Not walking</option>
+        </select>
+      </div>
+      <div class="att-filter">
+        <label for="plannedFilter">Planned distance</label>
+        <select id="plannedFilter" class="form-control"></select>
+      </div>
+      <div class="att-filter att-filter-range">
+        <label for="progressMode">Distance covered</label>
+        <div class="att-range">
+          <select id="progressMode" class="form-control" title="What the min/max km below measure">
+            <option value="course">Along course (km)</option>
+            <option value="walked">Walked so far (km)</option>
+          </select>
+          <input type="number" id="minKm" class="form-control" min="0" step="0.5" placeholder="min" inputmode="decimal" aria-label="Minimum km">
+          <span class="text-muted">&ndash;</span>
+          <input type="number" id="maxKm" class="form-control" min="0" step="0.5" placeholder="max" inputmode="decimal" aria-label="Maximum km">
+        </div>
+      </div>
+      <div class="att-filter att-filter-actions">
+        <button class="btn btn-outline btn-sm" id="clearFilters">Clear</button>
+        <label class="att-auto"><input type="checkbox" id="autoRefresh" checked> Auto-refresh</label>
+      </div>
     </div>
 
     <!-- Desktop table -->
@@ -37,14 +79,12 @@
         <table>
           <thead>
             <tr>
-              <th>Name</th>
-              <th>Email</th>
+              <th data-sort="name" class="sortable">Name</th>
+              <th data-sort="group" class="sortable">Group</th>
+              <th data-sort="status" class="sortable">Status</th>
+              <th data-sort="planned" class="sortable">Planned</th>
+              <th data-sort="progress" class="sortable">Position</th>
               <th>Phone</th>
-              <th>Walking</th>
-              <th>Planned</th>
-              <th>Fundraising</th>
-              <th>Strava</th>
-              <th>Registered</th>
               <th></th>
             </tr>
           </thead>
@@ -59,6 +99,42 @@
     <div class="participants-cards" id="participantsCards" style="display:none"></div>
 
     <div class="pagination" id="pagination"></div>
+  </div>
+
+  <!-- Who's left Modal -->
+  <div class="modal-backdrop" id="leftModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2>Who's left</h2>
+        <button class="modal-close" id="leftClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="att-filter" style="margin-bottom:1rem">
+        <label for="leftGroup">Group</label>
+        <select id="leftGroup" class="form-control"></select>
+      </div>
+      <div id="leftBody"><p class="text-muted">Loading...</p></div>
+      <div class="flex gap-1 mt-1">
+        <button class="btn btn-outline btn-sm" id="leftCopy">Copy "yet to arrive" list</button>
+        <button class="btn btn-outline btn-sm" id="leftRefresh">Refresh</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import groups Modal -->
+  <div class="modal-backdrop" id="importModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Import groups</h2>
+        <button class="modal-close" id="importClose" aria-label="Close">&times;</button>
+      </div>
+      <p class="text-muted text-sm mb-1">One person per line: <code>email, group</code>. Paste straight from a spreadsheet (two columns). Leave the group empty to clear it.</p>
+      <textarea id="importText" class="form-control" rows="8" placeholder="alice@example.com, Group 1&#10;bob@example.com, Group 2"></textarea>
+      <div id="importResult" class="text-sm mt-1"></div>
+      <div class="flex gap-1 mt-1">
+        <button class="btn btn-primary" id="importSubmit">Import</button>
+        <button class="btn btn-outline" id="importCancel">Close</button>
+      </div>
+    </div>
   </div>
 
   <!-- Edit Modal -->
@@ -77,6 +153,16 @@
         <div class="form-group">
           <label>Phone</label>
           <input type="tel" id="editPhone" class="form-control">
+        </div>
+        <div class="form-group">
+          <label for="editGroup">Group</label>
+          <input type="text" id="editGroup" class="form-control" list="groupList" maxlength="100" placeholder="e.g. Group 1">
+          <datalist id="groupList"></datalist>
+        </div>
+        <div class="form-group">
+          <label for="editStatus">Event-day status</label>
+          <select id="editStatus" class="form-control"></select>
+          <div class="form-hint" id="editStatusHint"></div>
         </div>
         <div class="form-group">
           <label>Emergency Contact</label>
@@ -116,159 +202,451 @@
 
   <script src="/js/app.js"></script>
   <script>
-    let currentPage = 1;
-    let searchTimeout;
+    const STATUS_LABEL = { expected: 'Not arrived', checked_in: 'Checked in', finished: 'Finished', no_show: 'No show', cancelled: 'Cancelled' };
+    const STATUS_BADGE = { expected: 'badge-warning', checked_in: 'badge-success', finished: 'badge-info', no_show: 'badge-danger', cancelled: 'badge-muted' };
+    // Statuses an admin can set (finished is derived from the app's Finish button)
+    const SETTABLE = ['expected', 'checked_in', 'no_show', 'cancelled'];
+    const NO_GROUP = '__none__';
+    const PAGE_SIZE = 50;
 
-    async function loadParticipants(page = 1) {
-      currentPage = page;
-      const searchVal = document.getElementById('searchInput').value;
-      let url = `/admin/api/participants?page=${page}&limit=25`;
-      if (searchVal) url += `&search=${encodeURIComponent(searchVal)}`;
+    const state = { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', sort: 'group', dir: '' };
+    let rowsById = new Map();
+    let lastData = null;
+    let allGroups = [];
+    let loadSeq = 0;
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => App.escapeHtml(v);
+    const alertBox = () => $('alertBox');
 
-      const data = await App.fetchJSON(url);
-      const body = document.getElementById('participantsBody');
+    function buildParams(extra = {}) {
+      const p = new URLSearchParams();
+      if (state.search) p.set('search', state.search);
+      if (state.status !== 'all') p.set('status', state.status);
+      if (state.group) p.set('group', state.group);
+      if (state.walking) p.set('walking', state.walking);
+      if (state.planned) p.set('planned', state.planned);
+      if (state.min !== '' || state.max !== '') {
+        p.set('progress', state.progress);
+        if (state.min !== '') p.set('min_km', state.min);
+        if (state.max !== '') p.set('max_km', state.max);
+      }
+      p.set('sort', state.sort);
+      if (state.dir) p.set('dir', state.dir);
+      for (const [k, v] of Object.entries(extra)) p.set(k, v);
+      return p;
+    }
 
-      if (data.participants.length === 0) {
-        body.innerHTML = '<tr><td colspan="9" class="text-center text-muted" style="padding:2rem">No participants found.</td></tr>';
-        document.getElementById('pagination').innerHTML = '';
+    function groupLabel(key) { return key === NO_GROUP ? 'No group' : key; }
+    function plannedLabel(v) { return v === 'none' ? 'Not set' : `${Number(v)} km`; }
+
+    // --- Rendering -------------------------------------------------------
+    function renderSummary(s) {
+      $('summary').innerHTML =
+        `<div><strong>${Number(s.walking_total)}</strong><span>walking</span></div>` +
+        `<div class="att-sum-warn"><strong>${Number(s.walking_expected)}</strong><span>yet to arrive</span></div>` +
+        `<div class="att-sum-ok"><strong>${Number(s.walking_on_route)}</strong><span>checked in</span></div>` +
+        `<div><strong>${Number(s.total)}</strong><span>registered</span></div>`;
+    }
+
+    function renderChips(counts) {
+      const defs = [['all', 'All (ignore check-in)'], ['expected', 'Not arrived'], ['checked_in', 'Checked in'],
+                    ['finished', 'Finished'], ['no_show', 'No show'], ['cancelled', 'Cancelled']];
+      $('statusChips').innerHTML = defs.map(([k, label]) =>
+        `<button type="button" class="att-chip${state.status === k ? ' active' : ''}" data-status="${esc(k)}">${esc(label)} <b>${Number(counts[k] || 0)}</b></button>`
+      ).join('');
+    }
+
+    function fillSelect(sel, options, current) {
+      const keep = options.some(o => o.value === current) ? current : '';
+      sel.innerHTML = options.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+      sel.value = keep;
+      return keep;
+    }
+
+    function renderFilterOptions(d) {
+      const groups = d.groups.slice();
+      if (state.group && !groups.some(g => g.key === state.group)) groups.push({ key: state.group, total: 0, arrived: 0 });
+      const gOpts = [{ value: '', label: 'All groups' }].concat(groups.map(g =>
+        ({ value: g.key, label: `${groupLabel(g.key)} (${g.arrived}/${g.total} arrived)` })));
+      state.group = fillSelect($('groupFilter'), gOpts, state.group);
+
+      const planned = d.planned.slice().sort((a, b) =>
+        (a.key === 'none') - (b.key === 'none') || Number(a.key) - Number(b.key));
+      if (state.planned && !planned.some(g => g.key === state.planned)) planned.push({ key: state.planned, total: 0 });
+      const pOpts = [{ value: '', label: 'Any distance' }].concat(planned.map(g =>
+        ({ value: g.key, label: `${plannedLabel(g.key)} (${g.total})` })));
+      state.planned = fillSelect($('plannedFilter'), pOpts, state.planned);
+
+      allGroups = d.all_groups;
+      $('groupList').innerHTML = allGroups.map(g => `<option value="${esc(g)}"></option>`).join('');
+    }
+
+    function ago(iso) { return iso ? App.formatRelative(iso) : ''; }
+
+    function positionHtml(r) {
+      if (r.status === 'cancelled' || r.status === 'no_show') return '<span class="text-muted">&mdash;</span>';
+      if (r.course_km == null) {
+        return r.status === 'checked_in' && r.arrived_at
+          ? `<span class="text-muted">Checked in ${esc(ago(r.arrived_at))}</span>`
+          : '<span class="text-muted">&mdash;</span>';
+      }
+      const off = r.off_route_km > 1 ? ` <span class="att-off" title="Distance from the route line">${Number(r.off_route_km).toFixed(1)} km off route</span>` : '';
+      const near = r.nearest_checkpoint ? `near ${esc(r.nearest_checkpoint)}` : '';
+      return `<strong>km ${Number(r.course_km).toFixed(1)}</strong>${off}` +
+        `<div class="att-sub">${near}${near ? ' &middot; ' : ''}walked ${Number(r.walked_km).toFixed(1)} km &middot; seen ${esc(ago(r.last_ping_at))}</div>`;
+    }
+
+    function statusSelectHtml(r) {
+      const opts = SETTABLE.slice();
+      const options = (r.status === 'finished' ? ['finished'] : []).concat(opts).map(v =>
+        `<option value="${v}"${v === r.status ? ' selected' : ''}${v === 'finished' ? ' disabled' : ''}>${STATUS_LABEL[v]}</option>`).join('');
+      return `<select class="att-status-select ${esc(STATUS_BADGE[r.status])}" data-action="status" data-id="${Number(r.id)}" aria-label="Status for ${esc(r.full_name || r.email)}">${options}</select>`;
+    }
+
+    function actionsHtml(r) {
+      const checkIn = r.status === 'expected'
+        ? `<button class="btn btn-primary btn-sm" data-action="checkin" data-id="${Number(r.id)}">Check in</button>` : '';
+      return `${checkIn}<button class="btn btn-outline btn-sm" data-action="edit" data-id="${Number(r.id)}">Edit</button>`;
+    }
+
+    function nameHtml(r) {
+      const walking = r.walking_on_day ? '' : ' <span class="badge badge-muted" title="Not planning to walk on the day">not walking</span>';
+      return `<strong>${esc(r.full_name || '--')}</strong>${walking}<div class="att-sub">${esc(r.email)}</div>`;
+    }
+
+    function plannedHtml(r) {
+      return r.planned_distance_km != null ? `${Number(r.planned_distance_km)} km` : '<span class="text-muted">&mdash;</span>';
+    }
+
+    function phoneHtml(r) {
+      if (!r.phone) return '<span class="text-muted">&mdash;</span>';
+      const dial = String(r.phone).replace(/[^0-9+]/g, '');
+      return dial ? `<a href="tel:${esc(dial)}">${esc(r.phone)}</a>` : esc(r.phone);
+    }
+
+    function render(d) {
+      rowsById = new Map(d.participants.map(r => [r.id, r]));
+      const isMobile = window.innerWidth <= 768;
+      const body = $('participantsBody');
+      const cards = $('participantsCards');
+      $('exportCsvBtn').href = '/admin/api/participants/export?' + buildParams().toString();
+
+      document.querySelector('.participants-table').style.display = isMobile ? 'none' : '';
+      cards.style.display = isMobile ? '' : 'none';
+      document.querySelectorAll('th.sortable').forEach(th => {
+        th.classList.toggle('sorted', th.dataset.sort === state.sort);
+      });
+
+      if (d.participants.length === 0) {
+        body.innerHTML = '<tr><td colspan="7" class="text-center text-muted" style="padding:2rem">No participants match these filters.</td></tr>';
+        cards.innerHTML = '<p class="text-muted text-center" style="padding:1.5rem">No participants match these filters.</p>';
+        $('pagination').innerHTML = '';
         return;
       }
 
-      const participants = data.participants;
-      const isMobile = window.innerWidth <= 768;
-
-      // Desktop table
-      body.innerHTML = participants.map((p, i) => `
-        <tr style="cursor:pointer" class="participant-row" data-idx="${i}">
-          <td><strong>${App.escapeHtml(p.full_name || '--')}</strong></td>
-          <td>${App.escapeHtml(p.email)}</td>
-          <td>${App.escapeHtml(p.phone || '--')}</td>
-          <td>${p.walking_on_day ? '<span class="badge badge-success">Yes</span>' : 'No'}</td>
-          <td>${p.planned_distance_km != null ? App.escapeHtml(p.planned_distance_km) + ' km' : '--'}</td>
-          <td>${p.has_fundraising_page ? '<span class="badge badge-success">Yes</span>' : 'No'}</td>
-          <td>${p.strava_connected ? '<span class="badge badge-strava">Yes</span>' : 'No'}</td>
-          <td>${App.formatDate(p.registered_at)}</td>
-          <td><button class="btn btn-outline btn-sm participant-edit-btn" data-idx="${i}">Edit</button></td>
-        </tr>
-      `).join('');
-
-      // Mobile cards
-      const cards = document.getElementById('participantsCards');
-      cards.innerHTML = participants.map((p, i) => `
-        <div class="card participant-card" data-idx="${i}" style="cursor:pointer; margin-bottom:0.75rem">
-          <div class="flex-between" style="align-items:start">
-            <div>
-              <strong style="font-size:1rem">${App.escapeHtml(p.full_name || '--')}</strong>
-              <div class="text-muted" style="font-size:0.8125rem; margin-top:0.25rem">${App.escapeHtml(p.email)}</div>
-            </div>
-            <button class="btn btn-outline btn-sm participant-edit-btn" data-idx="${i}">Edit</button>
+      const groupStats = new Map(d.groups.map(g => [g.key, g]));
+      const showHeaders = state.sort === 'group';
+      let lastKey = null;
+      let tbl = '';
+      let crd = '';
+      for (const r of d.participants) {
+        const key = r.group_name || NO_GROUP;
+        if (showHeaders && key !== lastKey) {
+          const g = groupStats.get(key);
+          const stat = g ? `<span class="att-group-stat">${Number(g.arrived)}/${Number(g.total)} arrived</span>` : '';
+          tbl += `<tr class="att-group-row"><td colspan="7"><strong>${esc(groupLabel(key))}</strong> ${stat}</td></tr>`;
+          crd += `<div class="att-group-head"><strong>${esc(groupLabel(key))}</strong> ${stat}</div>`;
+          lastKey = key;
+        }
+        tbl += `<tr class="participant-row att-st-${esc(r.status)}">
+          <td>${nameHtml(r)}</td>
+          <td>${r.group_name ? esc(r.group_name) : '<span class="text-muted">&mdash;</span>'}</td>
+          <td>${statusSelectHtml(r)}</td>
+          <td>${plannedHtml(r)}</td>
+          <td>${positionHtml(r)}</td>
+          <td>${phoneHtml(r)}</td>
+          <td class="att-actions">${actionsHtml(r)}</td>
+        </tr>`;
+        crd += `<div class="card participant-card att-st-${esc(r.status)}" style="margin-bottom:0.75rem">
+          <div class="flex-between" style="align-items:start;gap:0.5rem">
+            <div style="min-width:0">${nameHtml(r)}</div>
+            ${statusSelectHtml(r)}
           </div>
-          <div style="display:flex; flex-wrap:wrap; gap:0.5rem 1.5rem; margin-top:0.75rem; font-size:0.8125rem; color:var(--text-muted)">
-            ${p.phone ? `<span>Phone: ${App.escapeHtml(p.phone)}</span>` : ''}
-            ${p.walking_on_day ? '<span class="badge badge-success">Walking</span>' : ''}
-            ${p.planned_distance_km != null ? `<span>Planned: ${App.escapeHtml(p.planned_distance_km)} km</span>` : ''}
-            ${p.has_fundraising_page ? '<span class="badge badge-success">Fundraising</span>' : ''}
-            ${p.strava_connected ? '<span class="badge badge-strava">Strava</span>' : ''}
-            <span>${App.formatDate(p.registered_at)}</span>
+          <div class="att-card-meta">
+            <span>Group: ${r.group_name ? esc(r.group_name) : '&mdash;'}</span>
+            <span>Planned: ${plannedHtml(r)}</span>
+            <span>${phoneHtml(r)}</span>
           </div>
-        </div>
-      `).join('');
+          <div class="att-card-pos">${positionHtml(r)}</div>
+          <div class="flex gap-1 mt-1">${actionsHtml(r)}</div>
+        </div>`;
+      }
+      body.innerHTML = tbl;
+      cards.innerHTML = crd;
 
-      // Toggle visibility
-      document.querySelector('.participants-table').style.display = isMobile ? 'none' : '';
-      cards.style.display = isMobile ? '' : 'none';
-
-      // Event listeners for both views
-      body.querySelectorAll('.participant-row').forEach(row => {
-        row.addEventListener('click', () => openEdit(participants[row.dataset.idx]));
-      });
-      document.querySelectorAll('.participant-edit-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => { e.stopPropagation(); openEdit(participants[btn.dataset.idx]); });
-      });
-      cards.querySelectorAll('.participant-card').forEach(card => {
-        card.addEventListener('click', () => openEdit(participants[card.dataset.idx]));
-      });
-
-      // Pagination
-      const pag = document.getElementById('pagination');
-      if (data.pages <= 1) { pag.innerHTML = ''; return; }
-
+      const pag = $('pagination');
+      if (d.pages <= 1) { pag.innerHTML = `<span class="text-muted" style="font-size:0.875rem">${Number(d.total)} shown</span>`; return; }
       let html = '';
-      if (currentPage > 1) html += `<button class="btn btn-outline btn-sm" onclick="loadParticipants(${currentPage - 1})">Prev</button>`;
-      html += `<span class="text-muted" style="font-size:0.875rem">Page ${currentPage} of ${data.pages} (${data.total} total)</span>`;
-      if (currentPage < data.pages) html += `<button class="btn btn-outline btn-sm" onclick="loadParticipants(${currentPage + 1})">Next</button>`;
+      if (d.page > 1) html += `<button class="btn btn-outline btn-sm" data-page="${d.page - 1}">Prev</button>`;
+      html += `<span class="text-muted" style="font-size:0.875rem">Page ${Number(d.page)} of ${Number(d.pages)} (${Number(d.total)} total)</span>`;
+      if (d.page < d.pages) html += `<button class="btn btn-outline btn-sm" data-page="${d.page + 1}">Next</button>`;
       pag.innerHTML = html;
     }
 
-    function debounceSearch() {
-      clearTimeout(searchTimeout);
-      searchTimeout = setTimeout(() => loadParticipants(1), 300);
-    }
-
-    function search() { loadParticipants(1); }
-
-    function openEdit(p) {
-      document.getElementById('editId').value = p.id;
-      document.getElementById('editName').value = p.full_name || '';
-      document.getElementById('editPhone').value = p.phone || '';
-      document.getElementById('editEcName').value = p.emergency_contact_name || '';
-      document.getElementById('editEcPhone').value = p.emergency_contact_phone || '';
-      document.getElementById('editWalkingOnDay').checked = !!p.walking_on_day;
-      document.getElementById('editPlannedDistance').value = p.planned_distance_km ?? '';
-      document.getElementById('editHasFundraisingPage').checked = !!p.has_fundraising_page;
-      document.getElementById('editRole').value = p.role || 'participant';
-      document.getElementById('editModal').classList.add('active');
-    }
-
-    function closeModal() {
-      document.getElementById('editModal').classList.remove('active');
-    }
-
-    document.getElementById('editForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const id = document.getElementById('editId').value;
+    // --- Data ------------------------------------------------------------
+    async function load() {
+      const seq = ++loadSeq;
       try {
-        await App.fetchJSON(`/admin/api/participants/${id}`, {
+        const d = await App.fetchJSON('/admin/api/participants?' + buildParams({ page: state.page, limit: PAGE_SIZE }));
+        if (seq !== loadSeq) return; // a newer request superseded this one
+        lastData = d;
+        state.page = d.page;
+        renderSummary(d.summary);
+        renderChips(d.status_counts);
+        renderFilterOptions(d);
+        render(d);
+      } catch (err) {
+        App.showAlert(alertBox(), err.message, 'danger');
+      }
+    }
+
+    function reload(resetPage = true) {
+      if (resetPage) state.page = 1;
+      return load();
+    }
+
+    async function setAttendance(id, payload) {
+      try {
+        await App.fetchJSON(`/admin/api/participants/${Number(id)}/attendance`, { method: 'PATCH', body: JSON.stringify(payload) });
+        await load();
+        if ($('leftModal').classList.contains('active')) await loadWhosLeft();
+      } catch (err) {
+        App.showAlert(alertBox(), err.message, 'danger');
+        await load();
+      }
+    }
+
+    // --- Events ----------------------------------------------------------
+    let searchTimer;
+    $('searchInput').addEventListener('input', (e) => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => { state.search = e.target.value.trim(); reload(); }, 300);
+    });
+    $('groupFilter').addEventListener('change', (e) => { state.group = e.target.value; reload(); });
+    $('walkingFilter').addEventListener('change', (e) => { state.walking = e.target.value; reload(); });
+    $('plannedFilter').addEventListener('change', (e) => { state.planned = e.target.value; reload(); });
+    $('progressMode').addEventListener('change', (e) => { state.progress = e.target.value; if (state.min !== '' || state.max !== '') reload(); });
+    let rangeTimer;
+    const onRange = () => {
+      clearTimeout(rangeTimer);
+      rangeTimer = setTimeout(() => { state.min = $('minKm').value; state.max = $('maxKm').value; reload(); }, 400);
+    };
+    $('minKm').addEventListener('input', onRange);
+    $('maxKm').addEventListener('input', onRange);
+    $('clearFilters').addEventListener('click', () => {
+      Object.assign(state, { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '' });
+      $('searchInput').value = ''; $('walkingFilter').value = ''; $('progressMode').value = 'course';
+      $('minKm').value = ''; $('maxKm').value = '';
+      reload();
+    });
+    $('statusChips').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-status]');
+      if (!b) return;
+      state.status = b.dataset.status;
+      reload();
+    });
+    document.querySelector('thead').addEventListener('click', (e) => {
+      const th = e.target.closest('th.sortable');
+      if (!th) return;
+      if (state.sort === th.dataset.sort) state.dir = state.dir === 'desc' ? 'asc' : 'desc';
+      else { state.sort = th.dataset.sort; state.dir = state.sort === 'progress' ? '' : 'asc'; }
+      reload();
+    });
+    $('pagination').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-page]');
+      if (b) { state.page = Number(b.dataset.page); load(); }
+    });
+
+    function onRowAction(e) {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      const id = Number(el.dataset.id);
+      if (el.dataset.action === 'checkin' && e.type === 'click') setAttendance(id, { status: 'checked_in' });
+      else if (el.dataset.action === 'edit' && e.type === 'click') openEdit(rowsById.get(id));
+      else if (el.dataset.action === 'status' && e.type === 'change') setAttendance(id, { status: el.value });
+    }
+    for (const id of ['participantsBody', 'participantsCards']) {
+      $(id).addEventListener('click', onRowAction);
+      $(id).addEventListener('change', onRowAction);
+    }
+
+    // --- Who's left ------------------------------------------------------
+    let leftData = null;
+    function personLine(r, extra) {
+      const phone = r.phone ? ` &middot; ${phoneHtml(r)}` : '';
+      const ec = r.emergency_contact_name ? `<div class="att-sub">Emergency: ${esc(r.emergency_contact_name)} ${esc(r.emergency_contact_phone || '')}</div>` : '';
+      return `<div class="att-left-row">
+        <div style="min-width:0"><strong>${esc(r.full_name || r.email)}</strong>
+          <span class="text-muted">${r.group_name ? ' &middot; ' + esc(r.group_name) : ''}${r.planned_distance_km != null ? ' &middot; ' + Number(r.planned_distance_km) + ' km' : ''}</span>${phone}${ec}
+          ${extra || ''}</div>
+        ${r.status === 'expected' ? `<button class="btn btn-primary btn-sm" data-left-checkin="${Number(r.id)}">Check in</button>` : ''}
+      </div>`;
+    }
+
+    async function loadWhosLeft() {
+      const grp = $('leftGroup').value;
+      const p = new URLSearchParams();
+      if (grp) p.set('group', grp);
+      try {
+        const d = await App.fetchJSON('/admin/api/participants/whos-left?' + p.toString());
+        leftData = d;
+        const c = d.counts;
+        const section = (title, cls, list, extraFn) => `
+          <h3 class="att-left-title ${cls}">${title} <span>${list.length}</span></h3>
+          ${list.length ? list.map(r => personLine(r, extraFn && extraFn(r))).join('') : '<p class="text-muted text-sm" style="padding:0.5rem 0">Nobody.</p>'}`;
+        $('leftBody').innerHTML =
+          `<p class="text-sm text-muted">${Number(c.walkers)} walking &middot; ${Number(c.finished)} finished &middot; ${Number(c.no_show)} no show &middot; ${Number(c.cancelled)} cancelled</p>` +
+          section('Yet to arrive', 'att-left-warn', d.yet_to_arrive) +
+          section('Checked in / on the course', 'att-left-ok', d.on_course, r =>
+            r.course_km != null ? `<div class="att-sub">km ${Number(r.course_km).toFixed(1)}${r.nearest_checkpoint ? ' near ' + esc(r.nearest_checkpoint) : ''} &middot; seen ${esc(ago(r.last_ping_at))}</div>`
+              : `<div class="att-sub">Checked in ${esc(ago(r.arrived_at))}</div>`);
+      } catch (err) {
+        $('leftBody').innerHTML = `<p class="text-muted">${esc(err.message)}</p>`;
+      }
+    }
+
+    function openWhosLeft() {
+      const opts = [''].concat(allGroups).concat([NO_GROUP]);
+      $('leftGroup').innerHTML = opts.map(g => `<option value="${esc(g)}">${g === '' ? 'All groups' : esc(groupLabel(g))}</option>`).join('');
+      $('leftGroup').value = state.group;
+      if ($('leftGroup').value !== state.group) $('leftGroup').value = '';
+      $('leftModal').classList.add('active');
+      loadWhosLeft();
+    }
+    $('whosLeftBtn').addEventListener('click', openWhosLeft);
+    $('leftClose').addEventListener('click', () => $('leftModal').classList.remove('active'));
+    $('leftGroup').addEventListener('change', loadWhosLeft);
+    $('leftRefresh').addEventListener('click', loadWhosLeft);
+    $('leftBody').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-left-checkin]');
+      if (b) setAttendance(Number(b.dataset.leftCheckin), { status: 'checked_in' });
+    });
+    $('leftCopy').addEventListener('click', async () => {
+      if (!leftData) return;
+      const text = leftData.yet_to_arrive.map(r =>
+        `${r.full_name || r.email}${r.group_name ? ' (' + r.group_name + ')' : ''}${r.phone ? ' - ' + r.phone : ''}`).join('\n');
+      try {
+        await navigator.clipboard.writeText(text || 'Nobody left to arrive');
+        App.showAlert(alertBox(), `Copied ${leftData.yet_to_arrive.length} name(s).`, 'success');
+      } catch {
+        App.showAlert(alertBox(), 'Copy failed — your browser blocked clipboard access.', 'danger');
+      }
+    });
+
+    // --- Import groups ---------------------------------------------------
+    $('importGroupsBtn').addEventListener('click', () => { $('importResult').textContent = ''; $('importModal').classList.add('active'); });
+    const closeImport = () => $('importModal').classList.remove('active');
+    $('importClose').addEventListener('click', closeImport);
+    $('importCancel').addEventListener('click', closeImport);
+    $('importSubmit').addEventListener('click', async () => {
+      const out = $('importResult');
+      try {
+        const r = await App.fetchJSON('/admin/api/participants/groups/import', { method: 'POST', body: JSON.stringify({ text: $('importText').value }) });
+        let msg = `Updated ${r.updated} participant(s).`;
+        if (r.unmatched.length) msg += ` No account for: ${r.unmatched.slice(0, 10).join(', ')}${r.unmatched.length > 10 ? '…' : ''}.`;
+        if (r.invalid.length) msg += ` Skipped ${r.invalid.length} unreadable line(s).`;
+        out.textContent = msg;
+        await load();
+      } catch (err) {
+        out.textContent = err.message;
+      }
+    });
+
+    // --- Edit modal ------------------------------------------------------
+    function openEdit(p) {
+      if (!p) return;
+      $('editId').value = p.id;
+      $('editName').value = p.full_name || '';
+      $('editPhone').value = p.phone || '';
+      $('editEcName').value = p.emergency_contact_name || '';
+      $('editEcPhone').value = p.emergency_contact_phone || '';
+      $('editWalkingOnDay').checked = !!p.walking_on_day;
+      $('editPlannedDistance').value = p.planned_distance_km ?? '';
+      $('editHasFundraisingPage').checked = !!p.has_fundraising_page;
+      $('editRole').value = p.role || 'participant';
+      $('editGroup').value = p.group_name || '';
+      const sel = $('editStatus');
+      sel.innerHTML = (p.status === 'finished' ? ['finished'] : []).concat(SETTABLE).concat(['auto']).map(v =>
+        `<option value="${v}"${v === 'finished' ? ' disabled' : ''}>${v === 'auto' ? 'Reset (follow app check-ins)' : STATUS_LABEL[v]}</option>`).join('');
+      sel.value = p.status;
+      sel.dataset.original = p.status;
+      $('editStatusHint').textContent = p.status === 'finished'
+        ? 'Finished comes from the Mark as Finished button in the app. Pick another status to override it.'
+        : '';
+      $('editModal').classList.add('active');
+    }
+
+    function closeModal() { $('editModal').classList.remove('active'); }
+    window.closeModal = closeModal;
+
+    $('editForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = $('editId').value;
+      try {
+        await App.fetchJSON(`/admin/api/participants/${encodeURIComponent(id)}`, {
           method: 'PUT',
           body: JSON.stringify({
-            full_name: document.getElementById('editName').value,
-            phone: document.getElementById('editPhone').value,
-            emergency_contact_name: document.getElementById('editEcName').value,
-            emergency_contact_phone: document.getElementById('editEcPhone').value,
-            walking_on_day: document.getElementById('editWalkingOnDay').checked,
-            planned_distance_km: document.getElementById('editPlannedDistance').value,
-            has_fundraising_page: document.getElementById('editHasFundraisingPage').checked,
-            role: document.getElementById('editRole').value,
+            full_name: $('editName').value,
+            phone: $('editPhone').value,
+            emergency_contact_name: $('editEcName').value,
+            emergency_contact_phone: $('editEcPhone').value,
+            walking_on_day: $('editWalkingOnDay').checked,
+            planned_distance_km: $('editPlannedDistance').value,
+            has_fundraising_page: $('editHasFundraisingPage').checked,
+            role: $('editRole').value,
           }),
         });
+        const att = { group_name: $('editGroup').value };
+        const sel = $('editStatus');
+        if (sel.value !== sel.dataset.original && sel.value !== 'finished') att.status = sel.value;
+        await App.fetchJSON(`/admin/api/participants/${encodeURIComponent(id)}/attendance`, { method: 'PATCH', body: JSON.stringify(att) });
         closeModal();
-        loadParticipants(currentPage);
-        App.showAlert(document.getElementById('alertBox'), 'Participant updated.', 'success');
+        await load();
+        App.showAlert(alertBox(), 'Participant updated.', 'success');
       } catch (err) {
-        App.showAlert(document.getElementById('alertBox'), err.message, 'danger');
+        App.showAlert(alertBox(), err.message, 'danger');
       }
     });
 
     async function deleteParticipant() {
-      const id = document.getElementById('editId').value;
+      const id = $('editId').value;
       if (!confirm('Are you sure? This will permanently delete this participant and all their data (GDPR deletion).')) return;
       try {
-        await App.fetchJSON(`/admin/api/participants/${id}`, { method: 'DELETE' });
+        await App.fetchJSON(`/admin/api/participants/${encodeURIComponent(id)}`, { method: 'DELETE' });
         closeModal();
-        loadParticipants(currentPage);
-        App.showAlert(document.getElementById('alertBox'), 'Participant deleted.', 'success');
+        await load();
+        App.showAlert(alertBox(), 'Participant deleted.', 'success');
       } catch (err) {
-        App.showAlert(document.getElementById('alertBox'), err.message, 'danger');
+        App.showAlert(alertBox(), err.message, 'danger');
       }
     }
+    window.deleteParticipant = deleteParticipant;
 
     // Hide CSV export in iOS standalone — downloads don't work in PWA mode
-    if (window.navigator.standalone) {
-      document.getElementById('exportCsvBtn').style.display = 'none';
-    }
+    if (window.navigator.standalone) $('exportCsvBtn').style.display = 'none';
+
+    // Live refresh while on the page (paused when a dialog is open or a dropdown is being used)
+    setInterval(() => {
+      if (!$('autoRefresh').checked || document.hidden) return;
+      if (document.querySelector('.modal-backdrop.active')) return;
+      const a = document.activeElement;
+      if (a && (a.tagName === 'SELECT' || a.tagName === 'INPUT')) return;
+      load();
+    }, 30000);
+    window.addEventListener('resize', () => { if (lastData) render(lastData); });
 
     App.loadUser();
-    loadParticipants();
+    load();
   </script>
 </body>
 </html>

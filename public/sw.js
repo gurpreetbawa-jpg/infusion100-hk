@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v67';
+const CACHE_VERSION = 'v69';
 const STATIC_CACHE = `infusion100-static-${CACHE_VERSION}`;
 const DYNAMIC_CACHE = `infusion100-dynamic-${CACHE_VERSION}`;
 
@@ -80,11 +80,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Never persist personal / authenticated data in the shared dynamic cache
+  const noCache = /^\/(admin|auth)(\/|$)|^\/api\/(me|participants|follows|finishes|locations|practice-walks|stats)/.test(url.pathname);
+  if (noCache) return;
+
   // Network-first for HTML and API
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (request.method === 'GET') {
+        if (request.method === 'GET' && response.ok) {
           const clone = response.clone();
           caches.open(DYNAMIC_CACHE).then((cache) => cache.put(request, clone));
         }

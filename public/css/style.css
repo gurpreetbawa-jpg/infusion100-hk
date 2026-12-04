@@ -1420,3 +1420,75 @@ html[data-theme="hotpink"] .egg-trigger { color: #FF1493; opacity: 0.6; }
   12%, 80% { opacity: 1; transform: translate(-50%, 0); }
   100% { opacity: 0; transform: translate(-50%, 10px); }
 }
+
+
+/* --- Admin attendance (participants page) --- */
+.container-wide { max-width: 1280px; }
+.badge-danger { background: #FEE2E2; color: #991B1B; }
+.badge-muted { background: #EEF0F4; color: #4B5563; }
+.modal-lg { max-width: 760px; }
+
+.att-summary { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.att-summary > div {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 0.5rem 1rem; display: flex; align-items: baseline; gap: 0.5rem;
+}
+.att-summary strong { font-size: 1.5rem; font-weight: 800; line-height: 1; }
+.att-summary span { font-size: 0.8125rem; color: var(--text-muted); }
+.att-sum-warn strong { color: #B45309; }
+.att-sum-ok strong { color: #047857; }
+
+.att-chips { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.att-chip {
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  border-radius: 999px; padding: 0.375rem 0.875rem; font: inherit; font-size: 0.8125rem;
+  font-weight: 600; cursor: pointer;
+}
+.att-chip b { margin-left: 0.25rem; color: var(--text-muted); }
+.att-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.att-chip.active b { color: #fff; }
+
+.att-filters {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.75rem; align-items: end; margin-bottom: 1rem; padding: 1rem;
+}
+.att-filter label { display: block; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); margin-bottom: 0.25rem; }
+.att-filter-range { grid-column: span 2; }
+.att-range { display: flex; gap: 0.375rem; align-items: center; }
+.att-range select { flex: 2; min-width: 0; }
+.att-range input { flex: 1; min-width: 0; }
+.att-filter-actions { display: flex; gap: 0.75rem; align-items: center; }
+.att-auto { display: inline-flex !important; align-items: center; gap: 0.375rem; font-weight: 400 !important; margin: 0 !important; cursor: pointer; }
+
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable.sorted { color: var(--text); }
+.att-group-row td { background: var(--surface-alt); padding-top: 0.5rem; padding-bottom: 0.5rem; }
+.att-group-stat, .att-group-head .att-group-stat { margin-left: 0.5rem; font-size: 0.8125rem; color: var(--text-muted); font-weight: 400; }
+.att-group-head { padding: 0.5rem 0.25rem; margin: 0.5rem 0 0.25rem; }
+.att-sub { font-size: 0.75rem; color: var(--text-muted); }
+.att-off { font-size: 0.75rem; color: #B45309; }
+.att-actions { white-space: nowrap; text-align: right; }
+.att-actions .btn + .btn { margin-left: 0.375rem; }
+tr.att-st-cancelled td, tr.att-st-no_show td { opacity: 0.6; }
+
+.att-status-select {
+  border: 1px solid transparent; border-radius: 999px; padding: 0.25rem 0.5rem;
+  font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer;
+}
+.att-card-meta { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-top: 0.5rem; font-size: 0.8125rem; color: var(--text-muted); }
+.att-card-pos { margin-top: 0.5rem; font-size: 0.875rem; }
+.participant-card.att-st-cancelled, .participant-card.att-st-no_show { opacity: 0.65; }
+
+.att-left-title { font-size: 0.9375rem; margin: 1rem 0 0.25rem; padding-bottom: 0.25rem; border-bottom: 2px solid var(--border); }
+.att-left-title span { font-weight: 400; color: var(--text-muted); margin-left: 0.25rem; }
+.att-left-warn { border-bottom-color: var(--warning); }
+.att-left-ok { border-bottom-color: var(--success); }
+.att-left-row { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+
+@media (max-width: 768px) {
+  .att-filter-range { grid-column: span 1; }
+  /* Comfortable touch targets for event-day use on a phone */
+  .participant-card .btn, .att-left-row .btn { min-height: 40px; padding: 0.5rem 1rem; }
+  .participant-card .att-status-select { min-height: 36px; padding: 0.375rem 0.75rem; }
+  .att-chip { padding: 0.5rem 1rem; }
+}

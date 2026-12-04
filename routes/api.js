@@ -7,10 +7,81 @@ const db = require('../db');
 const { isAuthenticated, isAdmin } = require('../middleware/auth');
 const { decrypt, encrypt } = require('../config/encryption');
 const features = require('../config/feature-toggles');
+const attendance = require('../lib/attendance');
 const router = express.Router();
 
 function gated(toggle, ...fallback) {
   return features[toggle] ? fallback : [isAdmin];
+}
+
+// --- Validation helpers ---
+function httpError(status, message) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+function parseId(v) {
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n > 0 && n <= 2147483647 ? n : null;
+}
+
+// Returns { lat, lng } as finite in-range numbers, or null
+function parseCoords(lat, lng) {
+  if (lat == null || lng == null || lat === '' || lng === '') return null;
+  const la = Number(lat);
+  const lo = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) return null;
+  if (Math.abs(la) > 90 || Math.abs(lo) > 180) return null;
+  return { lat: la, lng: lo };
+}
+
+function cleanupUploads(req) {
+  const files = [];
+  if (req.file) files.push(req.file);
+  if (req.files) files.push(...Object.values(req.files).flat());
+  for (const f of files) fs.unlink(f.path, () => {});
+}
+
+function sanitizeMentions(raw) {
+  if (!raw) return null;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!Array.isArray(parsed)) return null;
+  const out = [];
+  for (const m of parsed.slice(0, 20)) {
+    const id = parseId(m && m.id);
+    if (id && typeof m.name === 'string' && m.name.length <= 100) out.push({ id, name: m.name });
+  }
+  return out.length ? out : null;
+}
+
+// Validates walk fields shared by create/update. Returns { error } or { values }.
+function validateWalkFields(body) {
+  const { date, distance_km, duration_mins, caption, description } = body;
+  let dateVal = null;
+  if (date) {
+    const d = new Date(date);
+    if (isNaN(d.getTime())) return { error: 'Invalid date' };
+    if (d > new Date()) return { error: 'Date cannot be in the future' };
+    dateVal = date;
+  }
+  const dist = Number(distance_km);
+  if (distance_km === undefined || distance_km === '' || !Number.isFinite(dist) || dist < 0 || dist > 1000) {
+    return { error: 'Distance must be a number between 0 and 1000 km' };
+  }
+  let dur = null;
+  if (duration_mins !== undefined && duration_mins !== null && duration_mins !== '') {
+    dur = Number(duration_mins);
+    if (!Number.isInteger(dur) || dur < 0 || dur > 100000) return { error: 'Invalid duration' };
+  }
+  if (caption != null && (typeof caption !== 'string' || caption.length > 200)) {
+    return { error: 'Caption must be 200 characters or fewer' };
+  }
+  if (description != null && (typeof description !== 'string' || description.length > 5000)) {
+    return { error: 'Description must be 5000 characters or fewer' };
+  }
+  return { values: { date: dateVal, distance_km: dist, duration_mins: dur, caption: caption || null, description: description || null } };
 }
 
 // --- Geo Utilities ---
@@ -61,6 +132,17 @@ async function verifyPracticeParticipant(userId, practiceWalkId) {
   return result.rows.length > 0;
 }
 
+// Someone who actually checks in from the app is present, whatever an admin marked earlier
+// (e.g. a "no show" entered by mistake). Admin "checked_in" is left alone.
+async function clearAttendanceOverride(userId) {
+  await db.query(
+    `UPDATE participants SET event_status = NULL
+     WHERE id = $1 AND event_status IN ('expected', 'no_show', 'cancelled')`,
+    [userId]
+  );
+  attendance.invalidate();
+}
+
 async function notifyFollowers(app, userId, userName, { title, body, url }) {
   const webpush = app.locals.webpush;
   if (!webpush) return;
@@ -103,7 +185,7 @@ const upload = multer({
     if (ext === '.gpx' && allowedMimes.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error('Only GPX files allowed'));
+      cb(httpError(400, 'Only GPX files allowed'));
     }
   },
 });
@@ -118,17 +200,17 @@ const uploadWalk = multer({
       if (ext === '.gpx' && allowedMimes.includes(file.mimetype)) {
         cb(null, true);
       } else {
-        cb(new Error('Only GPX files allowed'));
+        cb(httpError(400, 'Only GPX files allowed'));
       }
     } else if (file.fieldname === 'image') {
       const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
       if (allowedMimes.includes(file.mimetype)) {
         cb(null, true);
       } else {
-        cb(new Error('Only JPEG, PNG, WebP, or HEIC images allowed'));
+        cb(httpError(400, 'Only JPEG, PNG, WebP, or HEIC images allowed'));
       }
     } else {
-      cb(new Error('Unexpected field'));
+      cb(httpError(400, 'Unexpected field'));
     }
   },
 });
@@ -138,12 +220,18 @@ async function compressImage(inputPath) {
   fs.mkdirSync(outputDir, { recursive: true });
   const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.webp`;
   const outputPath = path.join(outputDir, filename);
-  await sharp(inputPath)
-    .rotate()
-    .resize(1200, 1200, { fit: 'inside', withoutEnlargement: true })
-    .webp({ quality: 75 })
-    .toFile(outputPath);
-  fs.unlinkSync(inputPath);
+  try {
+    await sharp(inputPath)
+      .rotate()
+      .resize(1200, 1200, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 75 })
+      .toFile(outputPath);
+  } catch (err) {
+    fs.unlink(outputPath, () => {});
+    throw httpError(400, 'Could not process image');
+  } finally {
+    fs.unlink(inputPath, () => {});
+  }
   return `uploads/images/${filename}`;
 }
 
@@ -188,18 +276,36 @@ router.put('/me', isAuthenticated, async (req, res) => {
     if (walking_on_day && (!emergency_contact_name?.trim() || !emergency_contact_phone?.trim())) {
       return res.status(400).json({ error: 'Emergency contact details are required for event day walkers' });
     }
+    if (typeof full_name !== 'string' || !full_name.trim() || full_name.length > 255) {
+      return res.status(400).json({ error: 'A valid name is required' });
+    }
+    for (const v of [phone, emergency_contact_name, emergency_contact_phone]) {
+      if (v != null && (typeof v !== 'string' || v.length > 255)) {
+        return res.status(400).json({ error: 'Invalid contact details' });
+      }
+    }
+    if (planned_distance_km != null && planned_distance_km !== '' &&
+        !(Number.isFinite(Number(planned_distance_km)) && Number(planned_distance_km) >= 0 && Number(planned_distance_km) <= 1000)) {
+      return res.status(400).json({ error: 'Invalid planned distance' });
+    }
 
     const wasNew = !req.user.profile_complete;
+    if (wasNew && gdpr_consent !== true) {
+      return res.status(400).json({ error: 'GDPR consent is required to register' });
+    }
 
     const result = await db.query(
       `UPDATE participants SET full_name = $1, phone = $2, emergency_contact_name = $3,
        emergency_contact_phone = $4, walking_on_day = $5, planned_distance_km = $6,
        gdpr_consent = $7, profile_complete = TRUE WHERE id = $8 RETURNING *`,
-      [full_name, phone, emergency_contact_name, emergency_contact_phone,
-       walking_on_day ?? false, planned_distance_km || null, gdpr_consent, req.user.id]
+      [full_name.trim(), phone, emergency_contact_name, emergency_contact_phone,
+       walking_on_day === true || walking_on_day === 'true', planned_distance_km || null,
+       wasNew ? true : (gdpr_consent ?? req.user.gdpr_consent), req.user.id]
     );
     console.log(`[PROFILE] Updated: ${full_name} (id:${req.user.id})`);
-    res.json(result.rows[0]);
+    const { strava_token, strava_refresh_token, ...safeUser } = result.rows[0];
+    safeUser.strava_connected = !!strava_token;
+    res.json(safeUser);
 
     // Notify admins of new registration
     if (wasNew) {
@@ -236,7 +342,7 @@ router.put('/me', isAuthenticated, async (req, res) => {
     }
   } catch (err) {
     console.error('Update profile error:', err);
-    res.status(500).json({ error: 'Failed to update profile' });
+    if (!res.headersSent) res.status(500).json({ error: 'Failed to update profile' });
   }
 });
 
@@ -284,11 +390,13 @@ router.get('/bridges', async (req, res) => {
 // --- Location Tracking ---
 router.post('/location', isAuthenticated, async (req, res) => {
   try {
-    const { lat, lng, practice_walk_id } = req.body;
-    if (!lat || !lng) return res.status(400).json({ error: 'lat and lng required' });
+    const { practice_walk_id } = req.body;
+    const coords = parseCoords(req.body.lat, req.body.lng);
+    if (!coords) return res.status(400).json({ error: 'Valid lat and lng required' });
+    const { lat, lng } = coords;
 
     if (practice_walk_id) {
-      if (!(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
+      if (!parseId(practice_walk_id) || !(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
         return res.status(403).json({ error: 'Not a participant of this practice walk' });
       }
     } else if (!features.EVENT_DAY_TRACKING && req.user.role !== 'admin') {
@@ -297,6 +405,7 @@ router.post('/location', isAuthenticated, async (req, res) => {
 
     if (!practice_walk_id) {
       await db.query('DELETE FROM event_finishes WHERE participant_id = $1', [req.user.id]);
+      await clearAttendanceOverride(req.user.id);
     }
 
     const pingResult = await db.query(
@@ -337,12 +446,12 @@ router.post('/location', isAuthenticated, async (req, res) => {
 router.post('/location/batch', isAuthenticated, async (req, res) => {
   try {
     const { pings, practice_walk_id } = req.body;
-    if (!Array.isArray(pings) || pings.length === 0) {
-      return res.status(400).json({ error: 'pings array required' });
+    if (!Array.isArray(pings) || pings.length === 0 || pings.length > 500) {
+      return res.status(400).json({ error: 'pings array required (max 500)' });
     }
 
     if (practice_walk_id) {
-      if (!(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
+      if (!parseId(practice_walk_id) || !(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
         return res.status(403).json({ error: 'Not a participant of this practice walk' });
       }
     } else if (!features.EVENT_DAY_TRACKING && req.user.role !== 'admin') {
@@ -353,9 +462,10 @@ router.post('/location/batch', isAuthenticated, async (req, res) => {
     const placeholders = [];
     let idx = 1;
     for (const p of pings) {
-      if (!p.lat || !p.lng) continue;
+      const c = p && parseCoords(p.lat, p.lng);
+      if (!c) continue;
       placeholders.push(`($${idx}, $${idx + 1}, $${idx + 2}, $${idx + 3})`);
-      values.push(req.user.id, p.lat, p.lng, practice_walk_id || null);
+      values.push(req.user.id, c.lat, c.lng, practice_walk_id || null);
       idx += 4;
     }
 
@@ -378,12 +488,14 @@ router.post('/tracking/start', isAuthenticated, async (req, res) => {
     const { practice_walk_id } = req.body;
 
     if (practice_walk_id) {
-      if (!(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
+      if (!parseId(practice_walk_id) || !(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
         return res.status(403).json({ error: 'Not a participant of this practice walk' });
       }
     } else if (!features.EVENT_DAY_TRACKING && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Event day tracking is not enabled' });
     }
+
+    if (!practice_walk_id) await clearAttendanceOverride(req.user.id);
 
     // End any active sessions first (scoped to same context)
     if (practice_walk_id) {
@@ -416,7 +528,7 @@ router.post('/tracking/stop', isAuthenticated, async (req, res) => {
     const { practice_walk_id } = req.body;
 
     if (practice_walk_id) {
-      if (!(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
+      if (!parseId(practice_walk_id) || !(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
         return res.status(403).json({ error: 'Not a participant of this practice walk' });
       }
     } else if (!features.EVENT_DAY_TRACKING && req.user.role !== 'admin') {
@@ -477,7 +589,7 @@ router.get('/tracking/status', isAuthenticated, async (req, res) => {
     const { practice_walk_id } = req.query;
 
     if (practice_walk_id) {
-      if (!(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
+      if (!parseId(practice_walk_id) || !(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
         return res.status(403).json({ error: 'Not a participant of this practice walk' });
       }
     } else if (!features.EVENT_DAY_TRACKING && req.user.role !== 'admin') {
@@ -516,12 +628,16 @@ router.get('/tracking/status', isAuthenticated, async (req, res) => {
 });
 
 // --- Live Locations ---
-router.get('/locations/live', async (req, res) => {
+router.get('/locations/live', isAuthenticated, async (req, res) => {
   try {
     const { practice_walk_id } = req.query;
 
     if (practice_walk_id) {
-      // Practice walk: show only participants of this practice walk
+      // Practice walk: only members of that walk (or admins) may see positions
+      if (!parseId(practice_walk_id)) return res.status(400).json({ error: 'Invalid practice walk' });
+      if (req.user.role !== 'admin' && !(await verifyPracticeParticipant(req.user.id, practice_walk_id))) {
+        return res.status(403).json({ error: 'Not a participant of this practice walk' });
+      }
       const result = await db.query(`
         SELECT DISTINCT ON (p.id)
           p.id, p.full_name, p.avatar_url,
@@ -536,7 +652,7 @@ router.get('/locations/live', async (req, res) => {
       return res.json(result.rows);
     }
 
-    if (!features.EVENT_DAY_TRACKING && (!req.user || req.user.role !== 'admin')) {
+    if (!features.EVENT_DAY_TRACKING && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Event day tracking is not enabled' });
     }
 
@@ -582,7 +698,7 @@ router.get('/practice-walks', isAuthenticated, async (req, res) => {
 
 router.get('/practice-walks/:id', isAuthenticated, async (req, res) => {
   try {
-    if (!(await verifyPracticeParticipant(req.user.id, req.params.id))) {
+    if (!parseId(req.params.id) || !(await verifyPracticeParticipant(req.user.id, req.params.id))) {
       return res.status(403).json({ error: 'Not a participant of this practice walk' });
     }
     const walk = await db.query('SELECT * FROM practice_walks WHERE id = $1', [req.params.id]);
@@ -685,6 +801,7 @@ router.get('/walks', async (req, res) => {
 
     // Strip Strava-specific data from walks not owned by the viewer
     for (const walk of result.rows) {
+      delete walk.gpx_path; // server filesystem path — never expose
       if (walk.strava_id && walk.participant_id !== req.user?.id) {
         stripStravaFields(walk);
       }
@@ -702,10 +819,17 @@ router.post('/walks', isAuthenticated, uploadWalk.fields([
   { name: 'image', maxCount: 1 },
 ]), async (req, res) => {
   try {
-    const { date, distance_km, duration_mins, caption, description, mentions: mentionsRaw, polyline } = req.body;
-    if (date && new Date(date) > new Date()) {
-      return res.status(400).json({ error: 'Date cannot be in the future' });
+    const { mentions: mentionsRaw, polyline } = req.body;
+    const checked = validateWalkFields(req.body);
+    if (checked.error) {
+      cleanupUploads(req);
+      return res.status(400).json({ error: checked.error });
     }
+    if (polyline != null && (typeof polyline !== 'string' || polyline.length > 500000 || !/^[?-~]*$/.test(polyline))) {
+      cleanupUploads(req);
+      return res.status(400).json({ error: 'Invalid route data' });
+    }
+    const { date, distance_km, duration_mins, caption, description } = checked.values;
     const gpxFile = req.files?.gpx?.[0];
     const imageFile = req.files?.image?.[0];
     const gpxPath = gpxFile ? gpxFile.path : null;
@@ -714,15 +838,12 @@ router.post('/walks', isAuthenticated, uploadWalk.fields([
       imagePath = await compressImage(imageFile.path);
     }
 
-    let mentions = null;
-    if (mentionsRaw) {
-      try { mentions = JSON.parse(mentionsRaw); } catch {}
-    }
+    const mentions = sanitizeMentions(mentionsRaw);
 
     const result = await db.query(
       `INSERT INTO walks (participant_id, date, distance_km, duration_mins, caption, description, gpx_path, image_path, mentions, polyline)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-      [req.user.id, date, distance_km, duration_mins, caption, description || null, gpxPath, imagePath, mentions ? JSON.stringify(mentions) : null, polyline || null]
+      [req.user.id, date, distance_km, duration_mins, caption, description, gpxPath, imagePath, mentions ? JSON.stringify(mentions) : null, polyline || null]
     );
     const walk = result.rows[0];
     console.log(`[WALK] Logged: "${caption || 'Walk'}" ${distance_km}km by ${req.user.full_name} (id:${req.user.id})`);
@@ -734,6 +855,8 @@ router.post('/walks', isAuthenticated, uploadWalk.fields([
       url: `/walk/${walk.id}`,
     });
   } catch (err) {
+    cleanupUploads(req);
+    if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('Log walk error:', err);
     res.status(500).json({ error: 'Failed to log walk' });
   }
@@ -741,6 +864,7 @@ router.post('/walks', isAuthenticated, uploadWalk.fields([
 
 router.get('/walks/:id', async (req, res) => {
   try {
+    if (!parseId(req.params.id)) return res.status(404).json({ error: 'Walk not found' });
     const result = await db.query(`
       SELECT w.*, p.full_name, p.avatar_url,
         (SELECT COUNT(*) FROM walk_likes WHERE walk_id = w.id) as like_count
@@ -783,6 +907,7 @@ router.get('/walks/:id', async (req, res) => {
       walk.user_following = followed.rows.length > 0;
     }
 
+    delete walk.gpx_path;
     // Strip Strava-specific data if viewer is not the owner
     if (walk.strava_id && walk.participant_id !== req.user?.id) {
       stripStravaFields(walk);
@@ -813,20 +938,19 @@ router.get('/walks/:id/likes', async (req, res) => {
 
 router.post('/walks/:id/like', isAuthenticated, async (req, res) => {
   try {
-    const walkId = req.params.id;
-    const existing = await db.query(
-      'SELECT 1 FROM walk_likes WHERE walk_id = $1 AND participant_id = $2',
+    const walkId = parseId(req.params.id);
+    if (!walkId) return res.status(404).json({ error: 'Walk not found' });
+
+    // Atomic toggle: INSERT ... ON CONFLICT avoids the check-then-insert race (duplicate-key 500s)
+    const inserted = await db.query(
+      `INSERT INTO walk_likes (walk_id, participant_id) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING`,
       [walkId, req.user.id]
     );
-
-    if (existing.rows.length > 0) {
+    const liked = inserted.rowCount > 0;
+    if (!liked) {
       await db.query(
         'DELETE FROM walk_likes WHERE walk_id = $1 AND participant_id = $2',
-        [walkId, req.user.id]
-      );
-    } else {
-      await db.query(
-        'INSERT INTO walk_likes (walk_id, participant_id) VALUES ($1, $2)',
         [walkId, req.user.id]
       );
     }
@@ -835,8 +959,9 @@ router.post('/walks/:id/like', isAuthenticated, async (req, res) => {
       'SELECT COUNT(*) FROM walk_likes WHERE walk_id = $1',
       [walkId]
     );
-    res.json({ liked: existing.rows.length === 0, count: parseInt(count.rows[0].count) });
+    res.json({ liked, count: parseInt(count.rows[0].count) });
   } catch (err) {
+    if (err.code === '23503') return res.status(404).json({ error: 'Walk not found' });
     console.error('Like error:', err);
     res.status(500).json({ error: 'Failed to toggle like' });
   }
@@ -845,12 +970,15 @@ router.post('/walks/:id/like', isAuthenticated, async (req, res) => {
 router.post('/walks/:id/comments', isAuthenticated, async (req, res) => {
   try {
     const { body } = req.body;
-    if (!body || !body.trim()) return res.status(400).json({ error: 'Comment body required' });
+    if (typeof body !== 'string' || !body.trim()) return res.status(400).json({ error: 'Comment body required' });
+    if (body.length > 2000) return res.status(400).json({ error: 'Comment too long (max 2000 characters)' });
+    const walkId = parseId(req.params.id);
+    if (!walkId) return res.status(404).json({ error: 'Walk not found' });
 
     const result = await db.query(
       `INSERT INTO walk_comments (walk_id, participant_id, body)
        VALUES ($1, $2, $3) RETURNING *`,
-      [req.params.id, req.user.id, body.trim()]
+      [walkId, req.user.id, body.trim()]
     );
 
     const comment = result.rows[0];
@@ -858,6 +986,7 @@ router.post('/walks/:id/comments', isAuthenticated, async (req, res) => {
     comment.avatar_url = req.user.avatar_url;
     res.json(comment);
   } catch (err) {
+    if (err.code === '23503') return res.status(404).json({ error: 'Walk not found' });
     console.error('Comment error:', err);
     res.status(500).json({ error: 'Failed to post comment' });
   }
@@ -866,10 +995,13 @@ router.post('/walks/:id/comments', isAuthenticated, async (req, res) => {
 // --- Edit Walk ---
 router.put('/walks/:id', isAuthenticated, uploadWalk.single('image'), async (req, res) => {
   try {
-    const { date, distance_km, duration_mins, caption, description } = req.body;
-    if (date && new Date(date) > new Date()) {
-      return res.status(400).json({ error: 'Date cannot be in the future' });
+    const walkId = parseId(req.params.id);
+    const checked = validateWalkFields(req.body);
+    if (!walkId || checked.error) {
+      cleanupUploads(req);
+      return res.status(400).json({ error: checked.error || 'Invalid walk id' });
     }
+    const { date, distance_km, duration_mins, caption, description } = checked.values;
 
     let imagePath = undefined;
     if (req.file) {
@@ -877,14 +1009,14 @@ router.put('/walks/:id', isAuthenticated, uploadWalk.single('image'), async (req
     }
 
     const fields = ['date = $1', 'distance_km = $2', 'duration_mins = $3', 'caption = $4', 'description = $5'];
-    const values = [date, distance_km, duration_mins || null, caption, description || null];
+    const values = [date, distance_km, duration_mins, caption, description];
 
     if (imagePath !== undefined) {
       values.push(imagePath);
       fields.push(`image_path = $${values.length}`);
     }
 
-    values.push(req.params.id, req.user.id);
+    values.push(walkId, req.user.id);
     const idIdx = values.length - 1;
 
     const result = await db.query(
@@ -893,11 +1025,15 @@ router.put('/walks/:id', isAuthenticated, uploadWalk.single('image'), async (req
       values
     );
     if (result.rows.length === 0) {
+      if (imagePath) fs.unlink(imagePath, () => {});
       return res.status(404).json({ error: 'Walk not found' });
     }
     console.log(`[WALK] Updated: walk ${req.params.id} by ${req.user.full_name} (id:${req.user.id})`);
-    res.json(result.rows[0]);
+    const { gpx_path, ...updated } = result.rows[0];
+    res.json(updated);
   } catch (err) {
+    cleanupUploads(req);
+    if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('Update walk error:', err);
     res.status(500).json({ error: 'Failed to update walk' });
   }
@@ -952,6 +1088,9 @@ router.get('/strava/sync', isAuthenticated, async (req, res) => {
         }),
       });
       const refreshData = await refreshRes.json();
+      if (!refreshData.access_token) {
+        return res.status(502).json({ error: 'Strava authorization expired — please reconnect Strava' });
+      }
       accessToken = refreshData.access_token;
 
       await db.query(
@@ -1108,7 +1247,8 @@ router.get('/push/vapid-key', (req, res) => {
 router.post('/push/subscribe', isAuthenticated, async (req, res) => {
   try {
     const { endpoint, keys } = req.body;
-    if (!endpoint || !keys?.p256dh || !keys?.auth) {
+    if (typeof endpoint !== 'string' || typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string' ||
+        endpoint.length > 2048 || !/^https:\/\//i.test(endpoint)) {
       return res.status(400).json({ error: 'Invalid subscription' });
     }
     await db.query(
@@ -1157,28 +1297,24 @@ router.get('/push/status', isAuthenticated, async (req, res) => {
 // --- Follows ---
 router.post('/follows/:participantId', isAuthenticated, async (req, res) => {
   try {
-    const followingId = parseInt(req.params.participantId);
+    const followingId = parseId(req.params.participantId);
+    if (!followingId) return res.status(404).json({ error: 'Participant not found' });
     if (followingId === req.user.id) {
       return res.status(400).json({ error: 'Cannot follow yourself' });
     }
-    const existing = await db.query(
-      'SELECT 1 FROM participant_follows WHERE follower_id = $1 AND following_id = $2',
+    const inserted = await db.query(
+      `INSERT INTO participant_follows (follower_id, following_id) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING`,
       [req.user.id, followingId]
     );
-    if (existing.rows.length > 0) {
-      await db.query(
-        'DELETE FROM participant_follows WHERE follower_id = $1 AND following_id = $2',
-        [req.user.id, followingId]
-      );
-      res.json({ following: false });
-    } else {
-      await db.query(
-        'INSERT INTO participant_follows (follower_id, following_id) VALUES ($1, $2)',
-        [req.user.id, followingId]
-      );
-      res.json({ following: true });
-    }
+    if (inserted.rowCount > 0) return res.json({ following: true });
+    await db.query(
+      'DELETE FROM participant_follows WHERE follower_id = $1 AND following_id = $2',
+      [req.user.id, followingId]
+    );
+    res.json({ following: false });
   } catch (err) {
+    if (err.code === '23503') return res.status(404).json({ error: 'Participant not found' });
     console.error('Follow toggle error:', err);
     res.status(500).json({ error: 'Failed to toggle follow' });
   }
@@ -1236,8 +1372,15 @@ router.get('/participants', isAuthenticated, async (req, res) => {
 router.post('/deletion-request', async (req, res) => {
   try {
     const { email, reason } = req.body;
-    if (!email || !email.trim()) {
+    if (!email || typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ error: 'Email is required' });
+    }
+
+    if (typeof email !== 'string' || email.length > 255 || !/^[^\s@]+@[^\s@]+$/.test(email.trim())) {
+      return res.status(400).json({ error: 'A valid email is required' });
+    }
+    if (reason != null && (typeof reason !== 'string' || reason.length > 2000)) {
+      return res.status(400).json({ error: 'Reason is too long' });
     }
 
     const trimmedEmail = email.trim().toLowerCase();
@@ -1312,10 +1455,20 @@ router.get('/webhooks/strava', (req, res) => {
 // POST /webhooks/strava — event handler
 router.post('/webhooks/strava', async (req, res) => {
   res.status(200).end(); // Respond immediately per Strava requirements
-  const { object_type, aspect_type, object_id, owner_id } = req.body;
+  const { object_type, aspect_type, object_id, owner_id, subscription_id } = req.body;
+  // Strava does not sign webhooks. Pin to our subscription id when configured, and always
+  // require that the event's owner actually owns the affected data.
+  const expectedSub = process.env.STRAVA_WEBHOOK_SUBSCRIPTION_ID;
+  if (expectedSub && String(subscription_id) !== String(expectedSub)) return;
+  if (!Number.isSafeInteger(Number(owner_id)) || !Number.isSafeInteger(Number(object_id))) return;
   try {
     if (object_type === 'activity' && aspect_type === 'delete') {
-      const deleted = await db.query('DELETE FROM walks WHERE strava_id = $1 RETURNING image_path', [object_id]);
+      const deleted = await db.query(
+        `DELETE FROM walks WHERE strava_id = $1
+         AND participant_id IN (SELECT id FROM participants WHERE strava_athlete_id = $2)
+         RETURNING image_path`,
+        [object_id, owner_id]
+      );
       for (const w of deleted.rows) {
         if (w.image_path) fs.unlink(w.image_path, () => {});
       }
@@ -1347,13 +1500,18 @@ router.post('/webhooks/strava', async (req, res) => {
 // --- Event Finishes ---
 router.post('/finish', isAuthenticated, async (req, res) => {
   try {
-    const { lat, lng } = req.body;
+    const coords = parseCoords(req.body.lat, req.body.lng);
+    if ((req.body.lat != null || req.body.lng != null) && !coords) {
+      return res.status(400).json({ error: 'Invalid coordinates' });
+    }
+    const lat = coords ? coords.lat : null;
+    const lng = coords ? coords.lng : null;
     const result = await db.query(
       `INSERT INTO event_finishes (participant_id, lat, lng)
        VALUES ($1, $2, $3)
        ON CONFLICT (participant_id) DO NOTHING
        RETURNING id`,
-      [req.user.id, lat || null, lng || null]
+      [req.user.id, lat, lng]
     );
     res.json({ success: true });
 

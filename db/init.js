@@ -133,6 +133,11 @@ async function run() {
     `ALTER TABLE bridges ADD COLUMN IF NOT EXISTS est_minutes INT`,
     `ALTER TABLE participants ADD COLUMN IF NOT EXISTS planned_distance_km DECIMAL(8,2)`,
     `ALTER TABLE participants ADD COLUMN IF NOT EXISTS has_fundraising_page BOOLEAN DEFAULT FALSE`,
+    // Event-day attendance (admin participants page)
+    `ALTER TABLE participants ADD COLUMN IF NOT EXISTS group_name VARCHAR(100)`,
+    `ALTER TABLE participants ADD COLUMN IF NOT EXISTS event_status VARCHAR(20)`,
+    `ALTER TABLE participants ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ`,
+    `CREATE INDEX IF NOT EXISTS idx_pings_participant_recorded ON location_pings(participant_id, recorded_at DESC)`,
   ];
   console.log(`[DB INIT] Running ${migrations.length} migrations...`);
   for (let i = 0; i < migrations.length; i++) {

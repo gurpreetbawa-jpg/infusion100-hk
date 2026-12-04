@@ -22,7 +22,11 @@ CREATE TABLE IF NOT EXISTS participants (
   profile_complete BOOLEAN DEFAULT FALSE,
   gdpr_consent  BOOLEAN DEFAULT FALSE,
   last_engagement_notified_at TIMESTAMPTZ DEFAULT NOW(),
-  registered_at TIMESTAMPTZ DEFAULT NOW()
+  registered_at TIMESTAMPTZ DEFAULT NOW(),
+  group_name    VARCHAR(100),
+  -- Admin attendance override: NULL = derive from app check-ins; else checked_in | expected | no_show | cancelled
+  event_status  VARCHAR(20),
+  checked_in_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS location_pings (

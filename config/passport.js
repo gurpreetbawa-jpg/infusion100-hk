@@ -31,7 +31,12 @@ if (process.env.GOOGLE_CLIENT_ID) {
     callbackURL: process.env.GOOGLE_CALLBACK_URL,
   }, async (accessToken, refreshToken, profile, done) => {
     try {
-      const email = profile.emails[0].value;
+      const emailEntry = profile.emails && profile.emails[0];
+      // Accounts are linked by email, so only trust an email Google has verified
+      if (!emailEntry || !emailEntry.value || emailEntry.verified === false || emailEntry.verified === 'false') {
+        return done(null, false);
+      }
+      const email = emailEntry.value;
       const existing = await db.query(
         'SELECT * FROM participants WHERE oauth_provider = $1 AND oauth_id = $2',
         ['google', profile.id]

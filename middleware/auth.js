@@ -1,6 +1,7 @@
 function isAuthenticated(req, res, next) {
   if (req.isAuthenticated()) return next();
-  if (req.xhr || req.path.startsWith('/api/')) {
+  // originalUrl, not path: req.path is relative to the router mount point
+  if (req.xhr || req.originalUrl.startsWith('/api/')) {
     return res.status(401).json({ error: 'Authentication required' });
   }
   res.redirect('/login');
@@ -8,7 +9,7 @@ function isAuthenticated(req, res, next) {
 
 function isAdmin(req, res, next) {
   if (req.isAuthenticated() && req.user.role === 'admin') return next();
-  if (req.xhr || req.path.startsWith('/api/') || req.path.startsWith('/admin/api/')) {
+  if (req.xhr || req.originalUrl.startsWith('/api/') || req.originalUrl.startsWith('/admin/api/')) {
     return res.status(403).json({ error: 'Admin access required' });
   }
   res.redirect('/');

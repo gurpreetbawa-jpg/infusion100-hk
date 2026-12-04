@@ -69,10 +69,46 @@ app.use((req, res, next) => {
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// CSRF defense in depth (cookies are SameSite=Lax): browsers tag every request with
+// Sec-Fetch-Site. Refuse cross-site state changes, including the two GET endpoints with side effects.
+const SIDE_EFFECT_GETS = new Set(['/api/strava/sync', '/auth/logout']);
+app.use((req, res, next) => {
+  if (req.headers['sec-fetch-site'] === 'cross-site') {
+    const safeMethod = req.method === 'GET' || req.method === 'HEAD';
+    if (!safeMethod || SIDE_EFFECT_GETS.has(req.path)) {
+      return res.status(403).json({ error: 'Cross-site request blocked' });
+    }
+  }
+  next();
+});
+
 // Rate limiting for location endpoint
 const locationLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 10,
+  message: { error: 'Too many requests' },
+});
+
+// Brute-force / abuse limits
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests' },
+});
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests' },
+});
+const deletionLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: { error: 'Too many requests' },
 });
 
@@ -122,16 +158,25 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/uploads/images', express.static(path.join(__dirname, 'uploads', 'images')));
 
 // Routes
-app.use('/auth', require('./routes/auth'));
+app.use('/auth', authLimiter, require('./routes/auth'));
 app.post('/api/location', locationLimiter);
-app.use('/api', require('./routes/api'));
+app.post('/api/deletion-request', deletionLimiter);
+app.use('/api', apiLimiter, require('./routes/api'));
 app.use('/admin', require('./routes/admin'));
 app.use('/', require('./routes/pages'));
 
 // Error handler
 app.use((err, req, res, next) => {
-  console.error(err.stack);
-  res.status(500).json({ error: 'Something went wrong' });
+  // Client errors (bad JSON, oversized upload, rejected file type) must not surface as 500s
+  const status = err.status || err.statusCode || (err.name === 'MulterError' ? 400 : 500);
+  if (status >= 500) {
+    console.error(err.stack);
+    return res.status(500).json({ error: 'Something went wrong' });
+  }
+  let message = 'Bad request';
+  if (err.code === 'LIMIT_FILE_SIZE') message = 'File too large (max 10MB)';
+  else if (err.expose || err.name === 'MulterError' || err.status) message = err.type === 'entity.parse.failed' ? 'Invalid JSON' : err.message;
+  res.status(status).json({ error: message });
 });
 
 app.listen(PORT, async () => {

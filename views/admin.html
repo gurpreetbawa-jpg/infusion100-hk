@@ -181,11 +181,11 @@
             <div class="card" style="padding:1rem; margin-bottom:0.75rem" data-id="${r.id}">
               <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.5rem">
                 <div>
-                  <strong>${r.email}</strong>
-                  ${r.full_name ? `<span class="text-muted"> &mdash; ${r.full_name}</span>` : ''}
+                  <strong>${App.escapeHtml(r.email)}</strong>
+                  ${r.full_name ? `<span class="text-muted"> &mdash; ${App.escapeHtml(r.full_name)}</span>` : ''}
                   ${r.participant_id ? `<a href="/admin/participants?search=${encodeURIComponent(r.email)}" class="text-sm" style="margin-left:0.5rem">View participant</a>` : ''}
                   <div class="text-muted text-sm mt-1">${new Date(r.created_at).toLocaleDateString()}</div>
-                  ${r.reason ? `<div class="text-sm mt-1">${r.reason}</div>` : ''}
+                  ${r.reason ? `<div class="text-sm mt-1">${App.escapeHtml(r.reason)}</div>` : ''}
                 </div>
                 <div style="display:flex; gap:0.5rem">
                   <button class="btn btn-primary btn-sm" onclick="resolveDeletion(${r.id}, 'completed')">Complete</button>
