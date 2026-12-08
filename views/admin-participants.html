@@ -23,8 +23,10 @@
       <h1>Participants</h1>
       <div class="flex gap-1" style="flex-wrap:wrap">
         <button class="btn btn-primary btn-sm" id="whosLeftBtn">Who's left</button>
+        <button class="btn btn-outline btn-sm" id="manageTagsBtn">Tags</button>
         <button class="btn btn-outline btn-sm" id="importGroupsBtn">Import groups</button>
-        <a href="#" class="btn btn-secondary btn-sm" id="exportCsvBtn">Export CSV</a>
+        <a href="#" class="btn btn-secondary btn-sm" id="exportCsvBtn" title="Everything currently filtered, with all columns">Export CSV</a>
+        <a href="/admin/api/participants/export" class="btn btn-outline btn-sm" id="exportAllBtn" title="Every participant, ignoring filters">Export all</a>
       </div>
     </div>
 
@@ -54,6 +56,19 @@
       <div class="att-filter">
         <label for="plannedFilter">Planned distance</label>
         <select id="plannedFilter" class="form-control"></select>
+      </div>
+      <div class="att-filter">
+        <label for="completedFilter">50k &amp; medals</label>
+        <select id="completedFilter" class="form-control">
+          <option value="">Any</option>
+          <option value="completed50">Completed 50k (any day)</option>
+          <option value="due">Medal still to give</option>
+          <option value="received">Medal received</option>
+        </select>
+      </div>
+      <div class="att-filter">
+        <label for="tagFilter">Tag</label>
+        <select id="tagFilter" class="form-control"></select>
       </div>
       <div class="att-filter att-filter-range">
         <label for="progressMode">Distance covered</label>
@@ -137,6 +152,43 @@
     </div>
   </div>
 
+  <!-- Check out Modal -->
+  <div class="modal-backdrop" id="outModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Check out</h2>
+        <button class="modal-close" id="outClose" aria-label="Close">&times;</button>
+      </div>
+      <p class="text-sm mb-1" id="outWho"></p>
+      <div class="form-group">
+        <label for="outCheckpoint">Left the course at</label>
+        <select id="outCheckpoint" class="form-control"></select>
+        <div class="form-hint">Shown on the row and in the CSV export.</div>
+      </div>
+      <div class="flex gap-1">
+        <button class="btn btn-primary" id="outSave">Check out</button>
+        <button class="btn btn-outline" id="outCancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tags Modal -->
+  <div class="modal-backdrop" id="tagsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Tags</h2>
+        <button class="modal-close" id="tagsClose" aria-label="Close">&times;</button>
+      </div>
+      <p class="text-muted text-sm mb-1">Tags are labels you control, separate from the day status. Apply them from a person's Edit dialog. Built-in tags drive the medal and "completed 50k" logic, so they can be renamed but not deleted.</p>
+      <div id="tagsList"></div>
+      <div class="flex gap-1 mt-1">
+        <input type="text" id="newTagName" class="form-control" maxlength="60" placeholder="New tag, e.g. Fundraising target hit">
+        <button class="btn btn-primary" id="addTagBtn">Add</button>
+      </div>
+      <div id="tagsResult" class="text-sm mt-1"></div>
+    </div>
+  </div>
+
   <!-- Edit Modal -->
   <div class="modal-backdrop" id="editModal">
     <div class="modal">
@@ -163,6 +215,14 @@
           <label for="editStatus">Event-day status</label>
           <select id="editStatus" class="form-control"></select>
           <div class="form-hint" id="editStatusHint"></div>
+        </div>
+        <div class="form-group hidden" id="editCheckpointWrap">
+          <label for="editCheckpoint">Checked out at</label>
+          <select id="editCheckpoint" class="form-control"></select>
+        </div>
+        <div class="form-group">
+          <label>Tags</label>
+          <div id="editTags"></div>
         </div>
         <div class="form-group">
           <label>Emergency Contact</label>
@@ -202,14 +262,14 @@
 
   <script src="/js/app.js"></script>
   <script>
-    const STATUS_LABEL = { expected: 'Not arrived', checked_in: 'Checked in', finished: 'Finished', no_show: 'No show', cancelled: 'Cancelled' };
-    const STATUS_BADGE = { expected: 'badge-warning', checked_in: 'badge-success', finished: 'badge-info', no_show: 'badge-danger', cancelled: 'badge-muted' };
-    // Statuses an admin can set (finished is derived from the app's Finish button)
-    const SETTABLE = ['expected', 'checked_in', 'no_show', 'cancelled'];
+    const STATUS_LABEL = { expected: 'Not arrived', checked_in: 'Checked in', checked_out: 'Checked out', finished: 'Finished', no_show: 'No show', cancelled: 'Cancelled' };
+    const STATUS_BADGE = { expected: 'badge-warning', checked_in: 'badge-success', checked_out: 'badge-out', finished: 'badge-info', no_show: 'badge-danger', cancelled: 'badge-muted' };
+    // Every status can be set by an admin; "Reset" (auto) is in the Edit dialog
+    const SETTABLE = ['expected', 'checked_in', 'checked_out', 'finished', 'no_show', 'cancelled'];
     const NO_GROUP = '__none__';
     const PAGE_SIZE = 50;
 
-    const state = { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', sort: 'group', dir: '' };
+    const state = { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', sort: 'group', dir: '', tag: '', completed: '' };
     let rowsById = new Map();
     let lastData = null;
     let allGroups = [];
@@ -225,6 +285,10 @@
       if (state.group) p.set('group', state.group);
       if (state.walking) p.set('walking', state.walking);
       if (state.planned) p.set('planned', state.planned);
+      if (state.tag.startsWith('tag:')) p.set('tag', state.tag.slice(4));
+      if (state.tag.startsWith('no:')) p.set('no_tag', state.tag.slice(3));
+      if (state.completed === 'completed50') p.set('completed50', '1');
+      else if (state.completed) p.set('medal', state.completed);
       if (state.min !== '' || state.max !== '') {
         p.set('progress', state.progress);
         if (state.min !== '') p.set('min_km', state.min);
@@ -241,16 +305,21 @@
 
     // --- Rendering -------------------------------------------------------
     function renderSummary(s) {
+      const box = (n, label, cls) => `<div${cls ? ` class="${cls}"` : ''}><strong>${Number(n)}</strong><span>${label}</span></div>`;
       $('summary').innerHTML =
-        `<div><strong>${Number(s.walking_total)}</strong><span>walking</span></div>` +
-        `<div class="att-sum-warn"><strong>${Number(s.walking_expected)}</strong><span>yet to arrive</span></div>` +
-        `<div class="att-sum-ok"><strong>${Number(s.walking_on_route)}</strong><span>checked in</span></div>` +
-        `<div><strong>${Number(s.total)}</strong><span>registered</span></div>`;
+        box(s.walking_total, 'walking') +
+        box(s.walking_expected, 'yet to arrive', 'att-sum-warn') +
+        box(s.walking_on_route, 'checked in', 'att-sum-ok') +
+        box(s.walking_checked_out, 'checked out') +
+        box(s.walking_finished, 'finished') +
+        box(s.completed_50k, 'completed 50k') +
+        box(s.medals_due, 'medals to give', s.medals_due ? 'att-sum-warn' : '') +
+        box(s.total, 'registered');
     }
 
     function renderChips(counts) {
       const defs = [['all', 'All (ignore check-in)'], ['expected', 'Not arrived'], ['checked_in', 'Checked in'],
-                    ['finished', 'Finished'], ['no_show', 'No show'], ['cancelled', 'Cancelled']];
+                    ['checked_out', 'Checked out'], ['finished', 'Finished'], ['no_show', 'No show'], ['cancelled', 'Cancelled']];
       $('statusChips').innerHTML = defs.map(([k, label]) =>
         `<button type="button" class="att-chip${state.status === k ? ' active' : ''}" data-status="${esc(k)}">${esc(label)} <b>${Number(counts[k] || 0)}</b></button>`
       ).join('');
@@ -277,14 +346,38 @@
         ({ value: g.key, label: `${plannedLabel(g.key)} (${g.total})` })));
       state.planned = fillSelect($('plannedFilter'), pOpts, state.planned);
 
+      const f = d.tag_facets;
+      const cOpts = [
+        { value: '', label: 'Any' },
+        { value: 'completed50', label: `Completed 50k, any day (${f.completed_50k})` },
+        { value: 'due', label: `Medal still to give (${f.medal_due})` },
+        { value: 'received', label: `Medal received (${f.medal_received})` },
+      ];
+      state.completed = fillSelect($('completedFilter'), cOpts, state.completed);
+      const tOpts = [{ value: '', label: 'Any' }];
+      for (const t of d.tags) {
+        tOpts.push({ value: `tag:${t.id}`, label: `Has: ${t.name} (${f.by_tag[t.id] || 0})` });
+        tOpts.push({ value: `no:${t.id}`, label: `Without: ${t.name}` });
+      }
+      state.tag = fillSelect($('tagFilter'), tOpts, state.tag);
+
       allGroups = d.all_groups;
       $('groupList').innerHTML = allGroups.map(g => `<option value="${esc(g)}"></option>`).join('');
     }
 
     function ago(iso) { return iso ? App.formatRelative(iso) : ''; }
 
+    function endedHtml(r) {
+      if (r.status === 'checked_out') {
+        const where = r.checkout_checkpoint ? ` at ${esc(r.checkout_checkpoint)}` : '';
+        return `<strong>Checked out${where}</strong><div class="att-sub">${esc(ago(r.ended_at))}${r.course_km != null ? ` &middot; last seen km ${Number(r.course_km).toFixed(1)}` : ''}</div>`;
+      }
+      return `<strong>Finished</strong><div class="att-sub">${esc(ago(r.ended_at))}${r.course_km != null ? ` &middot; km ${Number(r.course_km).toFixed(1)}` : ''}</div>`;
+    }
+
     function positionHtml(r) {
       if (r.status === 'cancelled' || r.status === 'no_show') return '<span class="text-muted">&mdash;</span>';
+      if (r.status === 'checked_out' || r.status === 'finished') return endedHtml(r);
       if (r.course_km == null) {
         return r.status === 'checked_in' && r.arrived_at
           ? `<span class="text-muted">Checked in ${esc(ago(r.arrived_at))}</span>`
@@ -297,21 +390,29 @@
     }
 
     function statusSelectHtml(r) {
-      const opts = SETTABLE.slice();
-      const options = (r.status === 'finished' ? ['finished'] : []).concat(opts).map(v =>
-        `<option value="${v}"${v === r.status ? ' selected' : ''}${v === 'finished' ? ' disabled' : ''}>${STATUS_LABEL[v]}</option>`).join('');
+      const options = SETTABLE.map(v =>
+        `<option value="${v}"${v === r.status ? ' selected' : ''}>${STATUS_LABEL[v]}</option>`).join('');
       return `<select class="att-status-select ${esc(STATUS_BADGE[r.status])}" data-action="status" data-id="${Number(r.id)}" aria-label="Status for ${esc(r.full_name || r.email)}">${options}</select>`;
     }
 
     function actionsHtml(r) {
+      const id = Number(r.id);
       const checkIn = r.status === 'expected'
-        ? `<button class="btn btn-primary btn-sm" data-action="checkin" data-id="${Number(r.id)}">Check in</button>` : '';
-      return `${checkIn}<button class="btn btn-outline btn-sm" data-action="edit" data-id="${Number(r.id)}">Edit</button>`;
+        ? `<button class="btn btn-primary btn-sm" data-action="checkin" data-id="${id}">Check in</button>` : '';
+      const checkOut = r.status === 'checked_in'
+        ? `<button class="btn btn-outline btn-sm" data-action="checkout" data-id="${id}">Check out</button>` : '';
+      const medal = r.medal_due
+        ? `<button class="btn btn-secondary btn-sm" data-action="medal" data-id="${id}" title="Mark the 50k medal as handed over">Give medal</button>` : '';
+      return `${checkIn}${checkOut}${medal}<button class="btn btn-outline btn-sm" data-action="edit" data-id="${Number(r.id)}">Edit</button>`;
     }
 
     function nameHtml(r) {
       const walking = r.walking_on_day ? '' : ' <span class="badge badge-muted" title="Not planning to walk on the day">not walking</span>';
-      return `<strong>${esc(r.full_name || '--')}</strong>${walking}<div class="att-sub">${esc(r.email)}</div>`;
+      const done = r.completed_50k
+        ? ` <span class="badge badge-success" title="${r.completed_50k_how === 'other_day' ? 'Completed the 50k on another day' : 'Completed the 50k on the event day'}">50k${r.completed_50k_how === 'other_day' ? ' (other day)' : ''}</span>` : '';
+      const tags = r.tags.map(t => `<span class="badge badge-tag" title="${esc([t.tag_date, t.note].filter(Boolean).join(' - '))}">${esc(t.name)}</span>`).join(' ');
+      const due = r.medal_due ? ' <span class="badge badge-warning">medal due</span>' : '';
+      return `<strong>${esc(r.full_name || '--')}</strong>${walking}${done}${due}<div class="att-sub">${esc(r.email)}</div>${tags ? `<div class="att-tags">${tags}</div>` : ''}`;
     }
 
     function plannedHtml(r) {
@@ -435,6 +536,8 @@
     $('groupFilter').addEventListener('change', (e) => { state.group = e.target.value; reload(); });
     $('walkingFilter').addEventListener('change', (e) => { state.walking = e.target.value; reload(); });
     $('plannedFilter').addEventListener('change', (e) => { state.planned = e.target.value; reload(); });
+    $('completedFilter').addEventListener('change', (e) => { state.completed = e.target.value; reload(); });
+    $('tagFilter').addEventListener('change', (e) => { state.tag = e.target.value; reload(); });
     $('progressMode').addEventListener('change', (e) => { state.progress = e.target.value; if (state.min !== '' || state.max !== '') reload(); });
     let rangeTimer;
     const onRange = () => {
@@ -444,7 +547,7 @@
     $('minKm').addEventListener('input', onRange);
     $('maxKm').addEventListener('input', onRange);
     $('clearFilters').addEventListener('click', () => {
-      Object.assign(state, { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '' });
+      Object.assign(state, { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', tag: '', completed: '' });
       $('searchInput').value = ''; $('walkingFilter').value = ''; $('progressMode').value = 'course';
       $('minKm').value = ''; $('maxKm').value = '';
       reload();
@@ -472,8 +575,12 @@
       if (!el) return;
       const id = Number(el.dataset.id);
       if (el.dataset.action === 'checkin' && e.type === 'click') setAttendance(id, { status: 'checked_in' });
+      else if (el.dataset.action === 'checkout' && e.type === 'click') openCheckout(id);
+      else if (el.dataset.action === 'medal' && e.type === 'click') giveMedal(id);
       else if (el.dataset.action === 'edit' && e.type === 'click') openEdit(rowsById.get(id));
-      else if (el.dataset.action === 'status' && e.type === 'change') setAttendance(id, { status: el.value });
+      else if (el.dataset.action === 'status' && e.type === 'change') {
+        if (el.value === 'checked_out') openCheckout(id); else setAttendance(id, { status: el.value });
+      }
     }
     for (const id of ['participantsBody', 'participantsCards']) {
       $(id).addEventListener('click', onRowAction);
@@ -490,6 +597,7 @@
           <span class="text-muted">${r.group_name ? ' &middot; ' + esc(r.group_name) : ''}${r.planned_distance_km != null ? ' &middot; ' + Number(r.planned_distance_km) + ' km' : ''}</span>${phone}${ec}
           ${extra || ''}</div>
         ${r.status === 'expected' ? `<button class="btn btn-primary btn-sm" data-left-checkin="${Number(r.id)}">Check in</button>` : ''}
+        ${r.status === 'checked_in' ? `<button class="btn btn-outline btn-sm" data-left-checkout="${Number(r.id)}">Check out</button>` : ''}
       </div>`;
     }
 
@@ -505,11 +613,13 @@
           <h3 class="att-left-title ${cls}">${title} <span>${list.length}</span></h3>
           ${list.length ? list.map(r => personLine(r, extraFn && extraFn(r))).join('') : '<p class="text-muted text-sm" style="padding:0.5rem 0">Nobody.</p>'}`;
         $('leftBody').innerHTML =
-          `<p class="text-sm text-muted">${Number(c.walkers)} walking &middot; ${Number(c.finished)} finished &middot; ${Number(c.no_show)} no show &middot; ${Number(c.cancelled)} cancelled</p>` +
+          `<p class="text-sm text-muted">${Number(c.walkers)} walking &middot; ${Number(c.checked_out)} checked out &middot; ${Number(c.finished)} finished &middot; ${Number(c.no_show)} no show &middot; ${Number(c.cancelled)} cancelled${c.done_other_day ? ` &middot; ${Number(c.done_other_day)} completed another day` : ''}</p>` +
           section('Yet to arrive', 'att-left-warn', d.yet_to_arrive) +
           section('Checked in / on the course', 'att-left-ok', d.on_course, r =>
             r.course_km != null ? `<div class="att-sub">km ${Number(r.course_km).toFixed(1)}${r.nearest_checkpoint ? ' near ' + esc(r.nearest_checkpoint) : ''} &middot; seen ${esc(ago(r.last_ping_at))}</div>`
-              : `<div class="att-sub">Checked in ${esc(ago(r.arrived_at))}</div>`);
+              : `<div class="att-sub">Checked in ${esc(ago(r.arrived_at))}</div>`) +
+          section('Checked out / finished', 'att-left-done', d.done, r =>
+            `<div class="att-sub">${r.status === 'finished' ? 'Finished' : 'Checked out' + (r.checkout_checkpoint ? ' at ' + esc(r.checkout_checkpoint) : '')} ${esc(ago(r.ended_at))}${r.medal_due ? ' &middot; medal due' : ''}</div>`);
       } catch (err) {
         $('leftBody').innerHTML = `<p class="text-muted">${esc(err.message)}</p>`;
       }
@@ -529,7 +639,9 @@
     $('leftRefresh').addEventListener('click', loadWhosLeft);
     $('leftBody').addEventListener('click', (e) => {
       const b = e.target.closest('[data-left-checkin]');
-      if (b) setAttendance(Number(b.dataset.leftCheckin), { status: 'checked_in' });
+      if (b) return setAttendance(Number(b.dataset.leftCheckin), { status: 'checked_in' });
+      const o = e.target.closest('[data-left-checkout]');
+      if (o) openCheckout(Number(o.dataset.leftCheckout));
     });
     $('leftCopy').addEventListener('click', async () => {
       if (!leftData) return;
@@ -540,6 +652,76 @@
         App.showAlert(alertBox(), `Copied ${leftData.yet_to_arrive.length} name(s).`, 'success');
       } catch {
         App.showAlert(alertBox(), 'Copy failed — your browser blocked clipboard access.', 'danger');
+      }
+    });
+
+    // --- Check out -------------------------------------------------------
+    let outId = null;
+    function openCheckout(id) {
+      const r = rowsById.get(id) || ((leftData && [...leftData.on_course, ...leftData.yet_to_arrive, ...leftData.done].find(x => x.id === id)));
+      if (!r) return;
+      outId = id;
+      $('outWho').textContent = r.full_name || r.email;
+      fillCheckpoints($('outCheckpoint'), r.checkout_checkpoint || r.nearest_checkpoint);
+      $('outModal').classList.add('active');
+    }
+    const closeOut = () => { $('outModal').classList.remove('active'); load(); };
+    $('outClose').addEventListener('click', closeOut);
+    $('outCancel').addEventListener('click', closeOut);
+    $('outSave').addEventListener('click', async () => {
+      const id = outId;
+      $('outModal').classList.remove('active');
+      await setAttendance(id, { status: 'checked_out', checkpoint: $('outCheckpoint').value });
+    });
+
+    // --- Medal -----------------------------------------------------------
+    async function giveMedal(id) {
+      const tag = (lastData.tags || []).find(t => t.key === 'medal_received');
+      if (!tag) return App.showAlert(alertBox(), 'Medal tag is missing — reload the page.', 'danger');
+      try {
+        await App.fetchJSON(`/admin/api/participants/${Number(id)}/tags/${Number(tag.id)}`, {
+          method: 'PUT', body: JSON.stringify({ tag_date: new Date().toISOString().slice(0, 10) }),
+        });
+        await load();
+      } catch (err) {
+        App.showAlert(alertBox(), err.message, 'danger');
+      }
+    }
+
+    // --- Tag manager -----------------------------------------------------
+    function renderTagList() {
+      const tags = (lastData && lastData.tags) || [];
+      $('tagsList').innerHTML = tags.map(t => `
+        <div class="att-left-row">
+          <div><strong>${esc(t.name)}</strong> <span class="text-muted text-sm">${Number(t.usage)} people${t.is_system ? ' &middot; built-in' : ''}</span></div>
+          <div class="flex gap-1">
+            <button class="btn btn-outline btn-sm" data-tag-rename="${Number(t.id)}">Rename</button>
+            ${t.is_system ? '' : `<button class="btn btn-outline btn-sm" style="color:var(--danger)" data-tag-delete="${Number(t.id)}">Delete</button>`}
+          </div>
+        </div>`).join('');
+    }
+    $('manageTagsBtn').addEventListener('click', () => { $('tagsResult').textContent = ''; renderTagList(); $('tagsModal').classList.add('active'); });
+    $('tagsClose').addEventListener('click', () => $('tagsModal').classList.remove('active'));
+    async function tagCall(fn) {
+      try { await fn(); await load(); renderTagList(); $('tagsResult').textContent = ''; }
+      catch (err) { $('tagsResult').textContent = err.message; }
+    }
+    $('addTagBtn').addEventListener('click', () => tagCall(async () => {
+      await App.fetchJSON('/admin/api/tags', { method: 'POST', body: JSON.stringify({ name: $('newTagName').value }) });
+      $('newTagName').value = '';
+    }));
+    $('tagsList').addEventListener('click', (e) => {
+      const ren = e.target.closest('[data-tag-rename]');
+      const del = e.target.closest('[data-tag-delete]');
+      if (ren) {
+        const t = lastData.tags.find(x => x.id === Number(ren.dataset.tagRename));
+        const name = t && prompt('Rename tag', t.name);
+        if (name) tagCall(() => App.fetchJSON(`/admin/api/tags/${Number(t.id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }));
+      } else if (del) {
+        const t = lastData.tags.find(x => x.id === Number(del.dataset.tagDelete));
+        if (t && confirm(`Delete the tag "${t.name}"? It will be removed from ${t.usage} people.`)) {
+          tagCall(() => App.fetchJSON(`/admin/api/tags/${Number(t.id)}`, { method: 'DELETE' }));
+        }
       }
     });
 
@@ -563,6 +745,34 @@
     });
 
     // --- Edit modal ------------------------------------------------------
+    let editingRow = null;
+    function fillCheckpoints(sel, preferred) {
+      const cps = (lastData && lastData.checkpoints) || [];
+      sel.innerHTML = '<option value="">Not specified</option>' + cps.map(c =>
+        `<option value="${esc(c.name)}">${esc(c.name)}${c.km != null ? ` (${Number(c.km).toFixed(1)} km)` : ''}</option>`).join('');
+      sel.value = cps.some(c => c.name === preferred) ? preferred : '';
+    }
+    $('editStatus').addEventListener('change', (e) => $('editCheckpointWrap').classList.toggle('hidden', e.target.value !== 'checked_out'));
+
+    function renderEditTags(p) {
+      const applied = new Map(p.tags.map(t => [t.id, t]));
+      const tags = (lastData && lastData.tags) || [];
+      $('editTags').innerHTML = tags.length ? tags.map(t => {
+        const a = applied.get(t.id);
+        return `<div class="att-tag-row" data-tag="${Number(t.id)}">
+          <label class="att-tag-label"><input type="checkbox" class="tag-cb"${a ? ' checked' : ''}> ${esc(t.name)}</label>
+          <div class="att-tag-extra${a ? '' : ' hidden'}">
+            <input type="date" class="form-control tag-date" value="${esc(a && a.tag_date || '')}" aria-label="Date">
+            <input type="text" class="form-control tag-note" maxlength="200" placeholder="Note (optional)" value="${esc(a && a.note || '')}">
+          </div>
+        </div>`;
+      }).join('') : '<p class="text-muted text-sm">No tags yet. Use the Tags button to add some.</p>';
+    }
+    $('editTags').addEventListener('change', (e) => {
+      const cb = e.target.closest('.tag-cb');
+      if (cb) cb.closest('.att-tag-row').querySelector('.att-tag-extra').classList.toggle('hidden', !cb.checked);
+    });
+
     function openEdit(p) {
       if (!p) return;
       $('editId').value = p.id;
@@ -576,13 +786,15 @@
       $('editRole').value = p.role || 'participant';
       $('editGroup').value = p.group_name || '';
       const sel = $('editStatus');
-      sel.innerHTML = (p.status === 'finished' ? ['finished'] : []).concat(SETTABLE).concat(['auto']).map(v =>
-        `<option value="${v}"${v === 'finished' ? ' disabled' : ''}>${v === 'auto' ? 'Reset (follow app check-ins)' : STATUS_LABEL[v]}</option>`).join('');
+      sel.innerHTML = SETTABLE.concat(['auto']).map(v =>
+        `<option value="${v}">${v === 'auto' ? 'Reset (follow app check-ins)' : STATUS_LABEL[v]}</option>`).join('');
       sel.value = p.status;
       sel.dataset.original = p.status;
-      $('editStatusHint').textContent = p.status === 'finished'
-        ? 'Finished comes from the Mark as Finished button in the app. Pick another status to override it.'
-        : '';
+      fillCheckpoints($('editCheckpoint'), p.checkout_checkpoint || p.nearest_checkpoint);
+      $('editCheckpointWrap').classList.toggle('hidden', p.status !== 'checked_out');
+      $('editStatusHint').textContent = 'Anything you set here overrides what the app reports. "Reset" goes back to following the app.';
+      editingRow = p;
+      renderEditTags(p);
       $('editModal').classList.add('active');
     }
 
@@ -608,8 +820,27 @@
         });
         const att = { group_name: $('editGroup').value };
         const sel = $('editStatus');
-        if (sel.value !== sel.dataset.original && sel.value !== 'finished') att.status = sel.value;
+        const cpChanged = sel.value === 'checked_out' && $('editCheckpoint').value !== (editingRow.checkout_checkpoint || '');
+        if (sel.value !== sel.dataset.original || cpChanged) {
+          att.status = sel.value;
+          if (sel.value === 'checked_out') att.checkpoint = $('editCheckpoint').value;
+        }
         await App.fetchJSON(`/admin/api/participants/${encodeURIComponent(id)}/attendance`, { method: 'PATCH', body: JSON.stringify(att) });
+        // Tags: apply / update checked ones, remove unchecked ones that were applied
+        const before = new Map(editingRow.tags.map(t => [t.id, t]));
+        for (const row of $('editTags').querySelectorAll('.att-tag-row')) {
+          const tagId = Number(row.dataset.tag);
+          const was = before.get(tagId);
+          const on = row.querySelector('.tag-cb').checked;
+          const date = row.querySelector('.tag-date').value;
+          const note = row.querySelector('.tag-note').value.trim();
+          const url = `/admin/api/participants/${encodeURIComponent(id)}/tags/${tagId}`;
+          if (on && (!was || (was.tag_date || '') !== date || (was.note || '') !== note)) {
+            await App.fetchJSON(url, { method: 'PUT', body: JSON.stringify({ tag_date: date || null, note }) });
+          } else if (!on && was) {
+            await App.fetchJSON(url, { method: 'DELETE' });
+          }
+        }
         closeModal();
         await load();
         App.showAlert(alertBox(), 'Participant updated.', 'success');

@@ -217,7 +217,7 @@
 
       // Reset event day data
       document.getElementById('resetEventDayBtn').addEventListener('click', async () => {
-        if (!confirm('This will permanently delete all event day check-ins and finishes. Are you sure?')) return;
+        if (!confirm('This will permanently delete all event day check-ins, finishes and attendance statuses (groups and tags are kept). Are you sure?')) return;
         const resultEl = document.getElementById('resetEventDayResult');
         resultEl.classList.remove('hidden');
         resultEl.textContent = 'Resetting...';
@@ -225,7 +225,7 @@
           const result = await App.fetchJSON('/admin/api/event-day', { method: 'DELETE' });
           const span = document.createElement('span');
           span.className = 'badge badge-success';
-          span.textContent = `Done — ${result.checkins_deleted} check-in(s) and ${result.finishes_deleted} finish(es) deleted`;
+          span.textContent = `Done — ${result.checkins_deleted} check-in(s), ${result.finishes_deleted} finish(es) and ${result.statuses_reset} status(es) deleted`;
           resultEl.textContent = '';
           resultEl.appendChild(span);
         } catch (err) {

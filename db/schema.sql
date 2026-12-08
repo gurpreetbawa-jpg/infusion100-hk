@@ -26,7 +26,28 @@ CREATE TABLE IF NOT EXISTS participants (
   group_name    VARCHAR(100),
   -- Admin attendance override: NULL = derive from app check-ins; else checked_in | expected | no_show | cancelled
   event_status  VARCHAR(20),
-  checked_in_at TIMESTAMPTZ
+  checked_in_at TIMESTAMPTZ,
+  checked_out_at TIMESTAMPTZ,
+  checkout_checkpoint VARCHAR(100)
+);
+
+-- Admin-managed labels (e.g. "Medal received (50k)"), independent of the day status
+CREATE TABLE IF NOT EXISTS tags (
+  id         SERIAL PRIMARY KEY,
+  key        VARCHAR(50) UNIQUE,            -- set for built-in tags, NULL for custom ones
+  name       VARCHAR(60) NOT NULL,
+  is_system  BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_name_lower ON tags (LOWER(name));
+
+CREATE TABLE IF NOT EXISTS participant_tags (
+  participant_id INT REFERENCES participants(id) ON DELETE CASCADE,
+  tag_id         INT REFERENCES tags(id) ON DELETE CASCADE,
+  note           VARCHAR(200),
+  tag_date       DATE,
+  created_at     TIMESTAMPTZ DEFAULT NOW(),
+  PRIMARY KEY (participant_id, tag_id)
 );
 
 CREATE TABLE IF NOT EXISTS location_pings (

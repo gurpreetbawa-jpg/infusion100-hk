@@ -132,12 +132,15 @@ async function verifyPracticeParticipant(userId, practiceWalkId) {
   return result.rows.length > 0;
 }
 
-// Someone who actually checks in from the app is present, whatever an admin marked earlier
-// (e.g. a "no show" entered by mistake). Admin "checked_in" is left alone.
+// Someone who deliberately checks in from the app is on the course, whatever an admin marked earlier
+// (e.g. a "no show" entered by mistake, or "checked out" before they set off again).
+// An admin "checked_in" is left alone. Background pings (/location/batch) never call this, so they
+// cannot undo a deliberate admin status.
 async function clearAttendanceOverride(userId) {
   await db.query(
-    `UPDATE participants SET event_status = NULL
-     WHERE id = $1 AND event_status IN ('expected', 'no_show', 'cancelled')`,
+    `UPDATE participants
+     SET event_status = NULL, checked_out_at = NULL, checkout_checkpoint = NULL
+     WHERE id = $1 AND event_status IN ('expected', 'no_show', 'cancelled', 'checked_out', 'finished')`,
     [userId]
   );
   attendance.invalidate();
@@ -1504,6 +1507,13 @@ router.post('/finish', isAuthenticated, async (req, res) => {
     if ((req.body.lat != null || req.body.lng != null) && !coords) {
       return res.status(400).json({ error: 'Invalid coordinates' });
     }
+    // Pressing Finish in the app is deliberate: drop a stale admin "no show"/"cancelled"/"checked out"
+    await db.query(
+      `UPDATE participants SET event_status = NULL, checked_out_at = NULL, checkout_checkpoint = NULL
+       WHERE id = $1 AND event_status IN ('expected', 'no_show', 'cancelled', 'checked_out')`,
+      [req.user.id]
+    );
+    attendance.invalidate();
     const lat = coords ? coords.lat : null;
     const lng = coords ? coords.lng : null;
     const result = await db.query(

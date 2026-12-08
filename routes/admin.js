@@ -15,12 +15,13 @@ const BACKUP_TABLES = [
   'walk_likes', 'walk_comments', 'participant_follows',
   'location_pings', 'tracking_sessions', 'event_finishes',
   'practice_walk_participants', 'deletion_requests', 'push_subscriptions',
+  'tags', 'participant_tags',
 ];
 
 const SEQUENCE_TABLES = [
   'participants', 'location_pings', 'tracking_sessions', 'walks',
   'walk_comments', 'event_finishes', 'bridges', 'push_subscriptions',
-  'deletion_requests', 'practice_walks',
+  'deletion_requests', 'practice_walks', 'tags',
 ];
 
 const backupUpload = multer({
@@ -91,14 +92,15 @@ router.get('/api/participants', async (req, res) => {
     if (loaded.error) return res.status(400).json({ error: loaded.error });
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.min(Math.max(1, parseInt(req.query.limit) || 25), 200);
-    res.json(attendance.query(loaded.rows, loaded.filters, { sort: loaded.sort, dir: loaded.dir, page, limit }));
+    const meta = await attendance.loadMeta();
+    res.json(attendance.query(loaded.rows, loaded.filters, { sort: loaded.sort, dir: loaded.dir, page, limit, meta }));
   } catch (err) {
     console.error('Admin participants error:', err);
     res.status(500).json({ error: 'Failed to fetch participants' });
   }
 });
 
-// "Who's left": walkers who haven't arrived yet, and walkers who are out on the course
+// "Who's left": walkers who haven't arrived yet, who are on the course, and who are done/out
 router.get('/api/participants/whos-left', async (req, res) => {
   try {
     const parsed = attendance.parseFilters({ group: req.query.group, planned: req.query.planned });
@@ -110,20 +112,28 @@ router.get('/api/participants/whos-left', async (req, res) => {
       phone: r.phone, emergency_contact_name: r.emergency_contact_name,
       emergency_contact_phone: r.emergency_contact_phone,
       planned_distance_km: r.planned_distance_km, status: r.status,
-      arrived_at: r.arrived_at, last_ping_at: r.last_ping_at, course_km: r.course_km,
+      arrived_at: r.arrived_at, ended_at: r.ended_at, checkout_checkpoint: r.checkout_checkpoint,
+      last_ping_at: r.last_ping_at, course_km: r.course_km,
       nearest_checkpoint: r.nearest_checkpoint, tracking_active: r.tracking_active,
+      tags: r.tags.map(t => t.name), medal_due: r.medal_due,
     });
     const by = (st) => scoped.filter(r => r.status === st);
+    // Someone who already completed the 50k on another day is not "yet to arrive"
+    const yetToArrive = by('expected').filter(r => !attendance.hasTag(r, attendance.TAG_OTHER_DAY));
+    const done = scoped.filter(r => r.status === 'checked_out' || r.status === 'finished');
     res.json({
-      yet_to_arrive: by('expected').map(pick),
+      yet_to_arrive: yetToArrive.map(pick),
       on_course: by('checked_in').map(pick),
+      done: done.map(pick),
       counts: {
         walkers: scoped.length,
-        yet_to_arrive: by('expected').length,
+        yet_to_arrive: yetToArrive.length,
         on_course: by('checked_in').length,
+        checked_out: by('checked_out').length,
         finished: by('finished').length,
         no_show: by('no_show').length,
         cancelled: by('cancelled').length,
+        done_other_day: by('expected').length - yetToArrive.length,
       },
     });
   } catch (err) {
@@ -131,6 +141,12 @@ router.get('/api/participants/whos-left', async (req, res) => {
     res.status(500).json({ error: "Failed to load who's left" });
   }
 });
+
+// Readable Hong Kong time for CSV cells (Excel-friendly)
+const hkt = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'Asia/Hong_Kong', hour12: false }) : '';
+const COMPLETED_HOW = { event_day: 'Event day', other_day: 'Another day' };
+const STATUS_TEXT = { expected: 'Not arrived', checked_in: 'Checked in', checked_out: 'Checked out',
+  finished: 'Finished', no_show: 'No show', cancelled: 'Cancelled' };
 
 router.get('/api/participants/export', async (req, res) => {
   try {
@@ -140,46 +156,54 @@ router.get('/api/participants/export', async (req, res) => {
       sort: loaded.sort, dir: loaded.dir, page: 1, limit: Number.MAX_SAFE_INTEGER,
     }).participants;
 
-    const headers = ['Full Name', 'Email', 'Phone', 'Emergency Contact', 'Emergency Phone', 'Group', 'Status',
-                     'Arrived At', 'Course km', 'Walked km',
-                     'Walking on Day', 'Planned Distance (km)', 'Fundraising Page', 'Registered', 'Strava'];
-    const csvRows = [headers.join(',')];
+    const cols = [
+      ['Full Name', r => csvCell(r.full_name)],
+      ['Email', r => csvCell(r.email)],
+      ['Phone', r => csvCell(r.phone)],
+      ['Emergency Contact', r => csvCell(r.emergency_contact_name)],
+      ['Emergency Phone', r => csvCell(r.emergency_contact_phone)],
+      ['Group', r => csvCell(r.group_name)],
+      ['Status', r => csvCell(STATUS_TEXT[r.status] || r.status)],
+      ['Arrived (HKT)', r => csvCell(hkt(r.arrived_at))],
+      ['Checked Out / Finished (HKT)', r => csvCell(hkt(r.ended_at))],
+      ['Checked Out At Checkpoint', r => csvCell(r.checkout_checkpoint)],
+      ['Course km', r => r.course_km ?? ''],
+      ['Walked km', r => r.walked_km ?? ''],
+      ['Nearest Checkpoint', r => csvCell(r.nearest_checkpoint)],
+      ['Last Seen (HKT)', r => csvCell(hkt(r.last_ping_at))],
+      ['Last Location', r => csvCell(r.last_location)],
+      ['Tracking Active', r => (r.tracking_active ? 'Yes' : 'No')],
+      ['Completed 50k', r => csvCell(r.completed_50k ? COMPLETED_HOW[r.completed_50k_how] : 'No')],
+      ['Medal Received', r => (r.medal_received ? 'Yes' : 'No')],
+      ['Medal Due', r => (r.medal_due ? 'Yes' : 'No')],
+      ['Tags', r => csvCell(r.tags.map(t => t.name).join('; '))],
+      ['Tag Notes', r => csvCell(r.tags.filter(t => t.note || t.tag_date)
+        .map(t => `${t.name}: ${[t.tag_date, t.note].filter(Boolean).join(' - ')}`).join('; '))],
+      ['Walking on Day', r => (r.walking_on_day ? 'Yes' : 'No')],
+      ['Planned Distance (km)', r => r.planned_distance_km ?? ''],
+      ['Fundraising Page', r => (r.has_fundraising_page ? 'Yes' : 'No')],
+      ['Role', r => csvCell(r.role)],
+      ['Registered (HKT)', r => csvCell(hkt(r.registered_at))],
+      ['Strava', r => (r.strava_connected ? 'Yes' : 'No')],
+    ];
+    const csvRows = [cols.map(c => c[0]).join(',')];
+    for (const row of rows) csvRows.push(cols.map(c => c[1](row)).join(','));
 
-    for (const row of rows) {
-      csvRows.push([
-        csvCell(row.full_name),
-        csvCell(row.email),
-        csvCell(row.phone),
-        csvCell(row.emergency_contact_name),
-        csvCell(row.emergency_contact_phone),
-        csvCell(row.group_name),
-        csvCell(row.status),
-        csvCell(row.arrived_at ? new Date(row.arrived_at).toISOString() : ''),
-        row.course_km ?? '',
-        row.walked_km ?? '',
-        row.walking_on_day ? 'Yes' : 'No',
-        row.planned_distance_km ?? '',
-        row.has_fundraising_page ? 'Yes' : 'No',
-        csvCell(row.registered_at),
-        row.strava_connected ? 'Yes' : 'No',
-      ].join(','));
-    }
-
-    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename=infusion100-participants.csv');
-    res.send(csvRows.join('\n'));
+    res.send('\ufeff' + csvRows.join('\n')); // BOM so Excel reads UTF-8 names correctly
   } catch (err) {
     console.error('Export error:', err);
     res.status(500).json({ error: 'Failed to export' });
   }
 });
 
-// Set event-day attendance and/or group for one participant
+// Set event-day status (incl. checked out + checkpoint) and/or group for one participant
 router.patch('/api/participants/:id/attendance', async (req, res) => {
   try {
     const id = parseId(req.params.id);
     if (!id) return res.status(404).json({ error: 'Participant not found' });
-    const { status, group_name } = req.body || {};
+    const { status, group_name, checkpoint } = req.body || {};
     if (status === undefined && group_name === undefined) {
       return res.status(400).json({ error: 'Nothing to update' });
     }
@@ -188,10 +212,27 @@ router.patch('/api/participants/:id/attendance', async (req, res) => {
     const params = [];
     if (status !== undefined) {
       if (!attendance.STATUS_INPUTS.includes(status)) return res.status(400).json({ error: 'Invalid status' });
+      if (checkpoint != null && (typeof checkpoint !== 'string' || checkpoint.length > 100)) {
+        return res.status(400).json({ error: 'Invalid checkpoint' });
+      }
       // 'auto' clears the override so status is derived from the app's check-ins again
       params.push(status === 'auto' ? null : status);
       sets.push(`event_status = $${params.length}`);
-      sets.push(status === 'checked_in' ? 'checked_in_at = COALESCE(checked_in_at, NOW())' : 'checked_in_at = NULL');
+      // Arrival time is kept once someone is on / through the course, cleared if they never arrived
+      sets.push(status === 'checked_in' ? 'checked_in_at = COALESCE(checked_in_at, NOW())'
+        : ['checked_out', 'finished'].includes(status) ? 'checked_in_at = checked_in_at'
+        : 'checked_in_at = NULL');
+      if (status === 'checked_out' || status === 'finished') {
+        sets.push('checked_out_at = COALESCE(checked_out_at, NOW())');
+        if (status === 'checked_out') {
+          params.push((checkpoint || '').trim() || null);
+          sets.push(`checkout_checkpoint = $${params.length}`);
+        } else {
+          sets.push('checkout_checkpoint = NULL');
+        }
+      } else {
+        sets.push('checked_out_at = NULL', 'checkout_checkpoint = NULL');
+      }
     }
     if (group_name !== undefined) {
       if (group_name !== null && typeof group_name !== 'string') return res.status(400).json({ error: 'Invalid group' });
@@ -207,13 +248,118 @@ router.patch('/api/participants/:id/attendance', async (req, res) => {
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'Participant not found' });
     attendance.invalidate();
-    console.log(`[ATTENDANCE] ${req.user.full_name || req.user.email} set participant ${id}: ${JSON.stringify({ status, group_name })}`);
+    console.log(`[ATTENDANCE] ${req.user.full_name || req.user.email} set participant ${id}: ${JSON.stringify({ status, group_name, checkpoint })}`);
 
     const row = (await attendance.loadParticipants(null)).find(r => r.id === id);
     res.json(row);
   } catch (err) {
     console.error('Attendance update error:', err);
     res.status(500).json({ error: 'Failed to update attendance' });
+  }
+});
+
+// --- Tags (admin-managed labels such as "Medal received (50k)") ---
+router.get('/api/tags', async (req, res) => {
+  try {
+    res.json((await attendance.loadMeta()).tags);
+  } catch (err) {
+    console.error('Tags list error:', err);
+    res.status(500).json({ error: 'Failed to load tags' });
+  }
+});
+
+function cleanTagName(v) {
+  if (typeof v !== 'string') return null;
+  const n = v.trim().replace(/\s+/g, ' ');
+  return n && n.length <= 60 ? n : null;
+}
+
+router.post('/api/tags', async (req, res) => {
+  try {
+    const name = cleanTagName(req.body && req.body.name);
+    if (!name) return res.status(400).json({ error: 'Tag name is required (max 60 characters)' });
+    const r = await db.query('INSERT INTO tags (name) VALUES ($1) RETURNING id, key, name, is_system', [name]);
+    attendance.invalidate();
+    res.json({ ...r.rows[0], usage: 0 });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'A tag with that name already exists' });
+    console.error('Tag create error:', err);
+    res.status(500).json({ error: 'Failed to create tag' });
+  }
+});
+
+router.patch('/api/tags/:id', async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const name = cleanTagName(req.body && req.body.name);
+    if (!id || !name) return res.status(400).json({ error: 'Valid tag id and name required' });
+    // Built-in tags drive the medal/completed logic by key, but their label can still be renamed
+    const r = await db.query('UPDATE tags SET name = $1 WHERE id = $2 RETURNING id, key, name, is_system', [name, id]);
+    if (r.rows.length === 0) return res.status(404).json({ error: 'Tag not found' });
+    attendance.invalidate();
+    res.json(r.rows[0]);
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'A tag with that name already exists' });
+    console.error('Tag rename error:', err);
+    res.status(500).json({ error: 'Failed to rename tag' });
+  }
+});
+
+router.delete('/api/tags/:id', async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(404).json({ error: 'Tag not found' });
+    const r = await db.query('DELETE FROM tags WHERE id = $1 AND is_system = FALSE RETURNING id', [id]);
+    if (r.rows.length === 0) return res.status(400).json({ error: 'Tag not found, or it is a built-in tag that cannot be deleted' });
+    attendance.invalidate();
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Tag delete error:', err);
+    res.status(500).json({ error: 'Failed to delete tag' });
+  }
+});
+
+// Apply / update a tag on a participant (optional date + note, e.g. the day they walked 50k)
+router.put('/api/participants/:id/tags/:tagId', async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const tagId = parseId(req.params.tagId);
+    if (!id || !tagId) return res.status(404).json({ error: 'Not found' });
+    const { note, tag_date } = req.body || {};
+    if (note != null && (typeof note !== 'string' || note.length > 200)) return res.status(400).json({ error: 'Note too long (max 200)' });
+    let dateVal = null;
+    if (tag_date) {
+      if (typeof tag_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(tag_date) || isNaN(new Date(tag_date).getTime())) {
+        return res.status(400).json({ error: 'Date must be YYYY-MM-DD' });
+      }
+      dateVal = tag_date;
+    }
+    await db.query(
+      `INSERT INTO participant_tags (participant_id, tag_id, note, tag_date) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (participant_id, tag_id) DO UPDATE SET note = EXCLUDED.note, tag_date = EXCLUDED.tag_date`,
+      [id, tagId, (note || '').trim() || null, dateVal]
+    );
+    attendance.invalidate();
+    console.log(`[TAG] ${req.user.email} tagged participant ${id} with tag ${tagId}`);
+    res.json((await attendance.loadParticipants(null)).find(r => r.id === id) || { success: true });
+  } catch (err) {
+    if (err.code === '23503') return res.status(404).json({ error: 'Participant or tag not found' });
+    console.error('Tag apply error:', err);
+    res.status(500).json({ error: 'Failed to apply tag' });
+  }
+});
+
+router.delete('/api/participants/:id/tags/:tagId', async (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    const tagId = parseId(req.params.tagId);
+    if (!id || !tagId) return res.status(404).json({ error: 'Not found' });
+    await db.query('DELETE FROM participant_tags WHERE participant_id = $1 AND tag_id = $2', [id, tagId]);
+    attendance.invalidate();
+    res.json((await attendance.loadParticipants(null)).find(r => r.id === id) || { success: true });
+  } catch (err) {
+    console.error('Tag remove error:', err);
+    res.status(500).json({ error: 'Failed to remove tag' });
   }
 });
 
@@ -563,9 +709,14 @@ router.delete('/api/event-day', async (req, res) => {
   try {
     const pings = await db.query('DELETE FROM location_pings WHERE practice_walk_id IS NULL RETURNING id');
     const finishes = await db.query('DELETE FROM event_finishes RETURNING id');
+    // Admin-set attendance (checked in/out, no show...) is event-day data too. Groups and tags are kept.
+    const statuses = await db.query(
+      `UPDATE participants SET event_status = NULL, checked_in_at = NULL, checked_out_at = NULL, checkout_checkpoint = NULL
+       WHERE event_status IS NOT NULL OR checked_in_at IS NOT NULL OR checked_out_at IS NOT NULL RETURNING id`
+    );
     attendance.invalidate();
-    console.log(`[EVENT-DAY RESET] Deleted ${pings.rowCount} check-ins, ${finishes.rowCount} finishes`);
-    res.json({ checkins_deleted: pings.rowCount, finishes_deleted: finishes.rowCount });
+    console.log(`[EVENT-DAY RESET] Deleted ${pings.rowCount} check-ins, ${finishes.rowCount} finishes, reset ${statuses.rowCount} statuses`);
+    res.json({ checkins_deleted: pings.rowCount, finishes_deleted: finishes.rowCount, statuses_reset: statuses.rowCount });
   } catch (err) {
     console.error('Event day reset error:', err);
     res.status(500).json({ error: 'Failed to reset event day data' });
@@ -638,7 +789,7 @@ router.post('/api/restore', backupUpload.single('backup'), async (req, res) => {
           walk_likes, walk_comments, participant_follows, event_finishes,
           push_subscriptions, practice_walk_participants, location_pings,
           tracking_sessions, deletion_requests, walks, practice_walks,
-          participants, bridges
+          participants, bridges, tags, participant_tags
         RESTART IDENTITY CASCADE
       `);
 
@@ -662,6 +813,14 @@ router.post('/api/restore', backupUpload.single('backup'), async (req, res) => {
           );
         }
       }
+
+      // Backups made before tags existed have no rows for them: restore the built-in tags
+      await client.query(
+        `INSERT INTO tags (key, name, is_system) VALUES
+           ('medal_received', 'Medal received (50k)', TRUE),
+           ('completed_other_day', 'Completed 50k on another day', TRUE)
+         ON CONFLICT DO NOTHING`
+      );
 
       for (const table of SEQUENCE_TABLES) {
         await client.query(`

@@ -34,6 +34,8 @@ async function run() {
       DROP TABLE IF EXISTS "session" CASCADE;
       DROP TABLE IF EXISTS practice_walk_participants CASCADE;
       DROP TABLE IF EXISTS practice_walks CASCADE;
+      DROP TABLE IF EXISTS participant_tags CASCADE;
+      DROP TABLE IF EXISTS tags CASCADE;
       DROP TABLE IF EXISTS participants CASCADE;
     `);
   }
@@ -138,6 +140,24 @@ async function run() {
     `ALTER TABLE participants ADD COLUMN IF NOT EXISTS event_status VARCHAR(20)`,
     `ALTER TABLE participants ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ`,
     `CREATE INDEX IF NOT EXISTS idx_pings_participant_recorded ON location_pings(participant_id, recorded_at DESC)`,
+    `ALTER TABLE participants ADD COLUMN IF NOT EXISTS checked_out_at TIMESTAMPTZ`,
+    `ALTER TABLE participants ADD COLUMN IF NOT EXISTS checkout_checkpoint VARCHAR(100)`,
+    // Tags (older databases that predate the schema.sql tables)
+    `CREATE TABLE IF NOT EXISTS tags (
+      id SERIAL PRIMARY KEY, key VARCHAR(50) UNIQUE, name VARCHAR(60) NOT NULL,
+      is_system BOOLEAN DEFAULT FALSE, created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_name_lower ON tags (LOWER(name))`,
+    `CREATE TABLE IF NOT EXISTS participant_tags (
+      participant_id INT REFERENCES participants(id) ON DELETE CASCADE,
+      tag_id INT REFERENCES tags(id) ON DELETE CASCADE,
+      note VARCHAR(200), tag_date DATE, created_at TIMESTAMPTZ DEFAULT NOW(),
+      PRIMARY KEY (participant_id, tag_id)
+    )`,
+    `INSERT INTO tags (key, name, is_system) VALUES
+       ('medal_received', 'Medal received (50k)', TRUE),
+       ('completed_other_day', 'Completed 50k on another day', TRUE)
+     ON CONFLICT (key) DO NOTHING`,
   ];
   console.log(`[DB INIT] Running ${migrations.length} migrations...`);
   for (let i = 0; i < migrations.length; i++) {

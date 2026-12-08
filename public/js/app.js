@@ -3,13 +3,15 @@ const App = {
   user: null,
   features: {},
 
+  // options.noAuthRedirect: on 401 just throw (used for "am I logged in?" probes on public pages)
   async fetchJSON(url, options = {}) {
+    const { noAuthRedirect, ...fetchOptions } = options;
     const res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json', ...options.headers },
-      ...options,
+      headers: { 'Content-Type': 'application/json', ...fetchOptions.headers },
+      ...fetchOptions,
     });
     if (res.status === 401) {
-      window.location.href = '/login';
+      if (!noAuthRedirect) window.location.href = '/login';
       throw new Error('Unauthorized');
     }
     if (!res.ok) {
@@ -22,7 +24,7 @@ const App = {
   async loadUser() {
     try {
       const [user, features] = await Promise.all([
-        this.fetchJSON('/api/me').catch(() => null),
+        this.fetchJSON('/api/me', { noAuthRedirect: true }).catch(() => null),
         this.fetchJSON('/api/features').catch(() => ({})),
       ]);
       this.user = user;
