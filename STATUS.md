@@ -7,7 +7,7 @@
 - [x] Cloned from `rajshahuk/infusion100` → `~/infusion-hk-walk`
 - [x] PostgreSQL 16 installed via brew, DB `infusion100` created, schema + migrations applied
 - [x] Full HK reskin committed (commit `2069abd`):
-  - GPX route from `COURSE_485373830.gpx` (50.8 km, 611 pts) → `public/route.geojson`
+  - GPX route from `COURSE_528434493.gpx` (50.9 km, simplified) → `public/route.geojson`
   - 7 checkpoints: Discovery Bay → Mui Wo → Pui O → Shek Pik → Ngong Ping → Tai O → Tung Chung
   - Event date: Saturday 12 December 2026
   - Donation page: https://act.buildon.org/team/843985
@@ -57,7 +57,7 @@ brew services stop postgresql@16
 | File | Purpose |
 |---|---|
 | `COURSE_485373830.gpx` | Original Garmin course (2439 trackpoints) |
-| `public/route.geojson` | Decimated route for Leaflet maps (611 pts) |
+| `public/route.geojson` | Decimated route for Leaflet maps (simplified from final GPX) |
 | `db/seed-bridges.sql` | 7 HK checkpoints |
 | `.env` | Local config (gitignored, from `.env.example`) |
 | `render.yaml` | Render deployment blueprint |
