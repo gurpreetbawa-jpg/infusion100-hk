@@ -40,13 +40,20 @@
         </div>
 
         <div class="form-check">
+          <input type="checkbox" id="is_assistant" onchange="updateRole()">
+          <label for="is_assistant" style="font-weight:400; font-size:0.875rem">
+            I'm <strong>helping as an assistant</strong> on event day (not walking)
+          </label>
+        </div>
+
+        <div class="form-check" id="walkingWrap">
           <input type="checkbox" id="walking_on_day" onchange="updateEmergencyRequired()">
           <label for="walking_on_day" style="font-weight:400; font-size:0.875rem">
             I plan to walk on event day (12th December 2026)
           </label>
         </div>
 
-        <div class="form-group">
+        <div class="form-group" id="plannedWrap">
           <label for="planned_distance_km">Planned Distance</label>
           <select id="planned_distance_km" name="planned_distance_km" class="form-control">
             <option value="">Not sure yet</option>
@@ -85,6 +92,15 @@
 
   <script src="/js/app.js"></script>
   <script>
+    // Assistants help on the day but don't walk: hide the walking-only questions
+    function updateRole() {
+      const assistant = document.getElementById('is_assistant').checked;
+      if (assistant) document.getElementById('walking_on_day').checked = false;
+      document.getElementById('walkingWrap').classList.toggle('hidden', assistant);
+      document.getElementById('plannedWrap').classList.toggle('hidden', assistant);
+      updateEmergencyRequired();
+    }
+
     function updateEmergencyRequired() {
       const walking = document.getElementById('walking_on_day').checked;
       const ecName = document.getElementById('emergency_contact_name');
@@ -118,6 +134,7 @@
               phone: document.getElementById('phone').value,
               emergency_contact_name: document.getElementById('emergency_contact_name').value,
               emergency_contact_phone: document.getElementById('emergency_contact_phone').value,
+              event_role: document.getElementById('is_assistant').checked ? 'assistant' : 'walker',
               walking_on_day: document.getElementById('walking_on_day').checked,
               planned_distance_km: document.getElementById('planned_distance_km').value || null,
               gdpr_consent: document.getElementById('gdpr_consent').checked,

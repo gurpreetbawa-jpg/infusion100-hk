@@ -51,6 +51,7 @@ function cleanIds(v) {
 }
 
 const VALID_ROLES = ['participant', 'admin'];
+const VALID_EVENT_ROLES = ['walker', 'assistant'];
 const parseId = (v) => {
   const n = Number(v);
   return Number.isSafeInteger(n) && n > 0 && n <= 2147483647 ? n : null;
@@ -105,8 +106,10 @@ router.get('/api/participants/whos-left', async (req, res) => {
   try {
     const parsed = attendance.parseFilters({ group: req.query.group, planned: req.query.planned });
     if (parsed.error) return res.status(400).json({ error: parsed.error });
-    const rows = (await attendance.loadParticipants(null)).filter(r => r.walking_on_day);
+    const everyone = await attendance.loadParticipants(null);
+    const rows = everyone.filter(r => r.walking_on_day);
     const scoped = attendance.applyFilters(rows, parsed.filters);
+    const crew = attendance.applyFilters(everyone.filter(r => r.event_role === 'assistant'), { group: parsed.filters.group });
     const pick = (r) => ({
       id: r.id, full_name: r.full_name, email: r.email, group_name: r.group_name,
       phone: r.phone, emergency_contact_name: r.emergency_contact_name,
@@ -115,7 +118,7 @@ router.get('/api/participants/whos-left', async (req, res) => {
       arrived_at: r.arrived_at, ended_at: r.ended_at, checkout_checkpoint: r.checkout_checkpoint,
       last_ping_at: r.last_ping_at, course_km: r.course_km,
       nearest_checkpoint: r.nearest_checkpoint, tracking_active: r.tracking_active,
-      tags: r.tags.map(t => t.name), medal_due: r.medal_due,
+      tags: r.tags.map(t => t.name), medal_due: r.medal_due, event_role: r.event_role,
     });
     const by = (st) => scoped.filter(r => r.status === st);
     // Someone who already completed the 50k on another day is not "yet to arrive"
@@ -125,7 +128,11 @@ router.get('/api/participants/whos-left', async (req, res) => {
       yet_to_arrive: yetToArrive.map(pick),
       on_course: by('checked_in').map(pick),
       done: done.map(pick),
+      // Support crew, listed separately so they never inflate the walker numbers
+      assistants: crew.map(pick),
       counts: {
+        assistants: crew.length,
+        assistants_arrived: crew.filter(r => ['checked_in', 'checked_out', 'finished'].includes(r.status)).length,
         walkers: scoped.length,
         yet_to_arrive: yetToArrive.length,
         on_course: by('checked_in').length,
@@ -179,10 +186,11 @@ router.get('/api/participants/export', async (req, res) => {
       ['Tags', r => csvCell(r.tags.map(t => t.name).join('; '))],
       ['Tag Notes', r => csvCell(r.tags.filter(t => t.note || t.tag_date)
         .map(t => `${t.name}: ${[t.tag_date, t.note].filter(Boolean).join(' - ')}`).join('; '))],
+      ['Role on the Day', r => (r.event_role === 'assistant' ? 'Assistant' : 'Walker')],
       ['Walking on Day', r => (r.walking_on_day ? 'Yes' : 'No')],
       ['Planned Distance (km)', r => r.planned_distance_km ?? ''],
       ['Fundraising Page', r => (r.has_fundraising_page ? 'Yes' : 'No')],
-      ['Role', r => csvCell(r.role)],
+      ['Account Role', r => csvCell(r.role)],
       ['Registered (HKT)', r => csvCell(hkt(r.registered_at))],
       ['Strava', r => (r.strava_connected ? 'Yes' : 'No')],
     ];
@@ -404,9 +412,12 @@ router.post('/api/participants/groups/import', async (req, res) => {
 router.put('/api/participants/:id', async (req, res) => {
   try {
     const { full_name, phone, emergency_contact_name, emergency_contact_phone,
-            walking_on_day, role, planned_distance_km, has_fundraising_page } = req.body;
+            walking_on_day, role, planned_distance_km, has_fundraising_page, event_role } = req.body;
 
     const id = parseId(req.params.id);
+    if (event_role !== undefined && !VALID_EVENT_ROLES.includes(event_role)) {
+      return res.status(400).json({ error: 'Invalid event role' });
+    }
     if (!id) return res.status(404).json({ error: 'Participant not found' });
     if (!VALID_ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role' });
     const plannedDistance = planned_distance_km === '' || planned_distance_km == null
@@ -422,11 +433,15 @@ router.put('/api/participants/:id', async (req, res) => {
 
     const result = await db.query(
       `UPDATE participants SET full_name = $1, phone = $2, emergency_contact_name = $3,
-       emergency_contact_phone = $4, walking_on_day = $5, role = $6,
-       planned_distance_km = $7, has_fundraising_page = $8 WHERE id = $9 RETURNING *`,
+       emergency_contact_phone = $4, role = $6, has_fundraising_page = $8,
+       event_role = COALESCE($10::text, event_role),
+       -- an assistant is never a walker, whatever else was sent
+       walking_on_day = CASE WHEN COALESCE($10::text, event_role) = 'assistant' THEN FALSE ELSE $5::boolean END,
+       planned_distance_km = CASE WHEN COALESCE($10::text, event_role) = 'assistant' THEN NULL ELSE $7::numeric END
+       WHERE id = $9 RETURNING *`,
       [full_name, phone, emergency_contact_name, emergency_contact_phone,
        walking_on_day ?? false, role, plannedDistance, has_fundraising_page ?? false,
-       id]
+       id, event_role ?? null]
     );
 
     if (result.rows.length === 0) return res.status(404).json({ error: 'Participant not found' });
@@ -435,6 +450,7 @@ router.put('/api/participants/:id', async (req, res) => {
     safe.strava_connected = !!strava_token;
     res.json(safe);
   } catch (err) {
+    console.error('Update participant error:', err);
     res.status(500).json({ error: 'Failed to update participant' });
   }
 });

@@ -274,7 +274,16 @@ router.get('/me', isAuthenticated, (req, res) => {
 router.put('/me', isAuthenticated, async (req, res) => {
   try {
     const { full_name, phone, emergency_contact_name, emergency_contact_phone,
-            walking_on_day, planned_distance_km, gdpr_consent } = req.body;
+            planned_distance_km, gdpr_consent } = req.body;
+
+    // Part played on the day. Someone may pick "assistant" (support crew, not walking) while
+    // registering; after that only an admin can change it, so it can't be self-assigned later.
+    const isAssistant = req.user.profile_complete
+      ? req.user.event_role === 'assistant'
+      : req.body.event_role === 'assistant';
+    const eventRole = isAssistant ? 'assistant' : 'walker';
+    // Assistants are never walkers
+    const walking_on_day = !isAssistant && (req.body.walking_on_day === true || req.body.walking_on_day === 'true');
 
     if (walking_on_day && (!emergency_contact_name?.trim() || !emergency_contact_phone?.trim())) {
       return res.status(400).json({ error: 'Emergency contact details are required for event day walkers' });
@@ -287,7 +296,7 @@ router.put('/me', isAuthenticated, async (req, res) => {
         return res.status(400).json({ error: 'Invalid contact details' });
       }
     }
-    if (planned_distance_km != null && planned_distance_km !== '' &&
+    if (!isAssistant && planned_distance_km != null && planned_distance_km !== '' &&
         !(Number.isFinite(Number(planned_distance_km)) && Number(planned_distance_km) >= 0 && Number(planned_distance_km) <= 1000)) {
       return res.status(400).json({ error: 'Invalid planned distance' });
     }
@@ -300,10 +309,10 @@ router.put('/me', isAuthenticated, async (req, res) => {
     const result = await db.query(
       `UPDATE participants SET full_name = $1, phone = $2, emergency_contact_name = $3,
        emergency_contact_phone = $4, walking_on_day = $5, planned_distance_km = $6,
-       gdpr_consent = $7, profile_complete = TRUE WHERE id = $8 RETURNING *`,
+       gdpr_consent = $7, event_role = $8, profile_complete = TRUE WHERE id = $9 RETURNING *`,
       [full_name.trim(), phone, emergency_contact_name, emergency_contact_phone,
-       walking_on_day === true || walking_on_day === 'true', planned_distance_km || null,
-       wasNew ? true : (gdpr_consent ?? req.user.gdpr_consent), req.user.id]
+       walking_on_day, isAssistant ? null : (planned_distance_km || null),
+       wasNew ? true : (gdpr_consent ?? req.user.gdpr_consent), eventRole, req.user.id]
     );
     console.log(`[PROFILE] Updated: ${full_name} (id:${req.user.id})`);
     const { strava_token, strava_refresh_token, ...safeUser } = result.rows[0];
@@ -314,7 +323,8 @@ router.put('/me', isAuthenticated, async (req, res) => {
     if (wasNew) {
       const webpush = req.app.locals.webpush;
       if (webpush) {
-        const walkingText = walking_on_day ? 'Walking on event day' : 'Not walking on event day';
+        const walkingText = isAssistant ? 'Helping as an assistant on event day'
+          : walking_on_day ? 'Walking on event day' : 'Not walking on event day';
         const payload = JSON.stringify({
           title: 'New Registration',
           body: `${full_name} has registered. ${walkingText}.`,

@@ -113,11 +113,11 @@
           <label>Phone</label>
           <input type="tel" id="edit_phone" class="form-control">
         </div>
-        <div class="form-check">
+        <div class="form-check" id="edit_walking_wrap">
           <input type="checkbox" id="edit_walking_on_day" onchange="updateEmergencyRequired()">
           <label for="edit_walking_on_day" style="font-weight:400; font-size:0.875rem">Walking on event day (12th December 2026)</label>
         </div>
-        <div class="form-group">
+        <div class="form-group" id="edit_planned_wrap">
           <label for="edit_planned_distance_km">Planned Distance</label>
           <select id="edit_planned_distance_km" class="form-control">
             <option value="">Not sure yet</option>
@@ -260,9 +260,11 @@
         ['Name', user.full_name],
         ['Email', user.email],
         ['Phone', user.phone],
-        ['Emergency Contact', `${user.emergency_contact_name} (${user.emergency_contact_phone})`],
-        ['Walking on Day', user.walking_on_day ? 'Yes' : 'No'],
-        ['Planned Distance', distLabel],
+        ['Emergency Contact', user.emergency_contact_name
+          ? `${user.emergency_contact_name}${user.emergency_contact_phone ? ` (${user.emergency_contact_phone})` : ''}` : ''],
+        ...(user.event_role === 'assistant'
+          ? [['Role on the Day', 'Assistant (helping, not walking)']]
+          : [['Walking on Day', user.walking_on_day ? 'Yes' : 'No'], ['Planned Distance', distLabel]]),
       ];
       document.getElementById('profileTable').innerHTML = rows
         .map(([k, v]) => `<tr><td style="font-weight:600;width:160px;color:var(--text-muted)">${App.escapeHtml(k)}</td><td>${App.escapeHtml(v || '--')}</td></tr>`)
@@ -270,7 +272,7 @@
     }
 
     function updateEmergencyRequired() {
-      const walking = document.getElementById('edit_walking_on_day').checked;
+      const walking = document.getElementById('edit_walking_on_day').checked && user.event_role !== 'assistant';
       const ecName = document.getElementById('edit_ec_name');
       const ecPhone = document.getElementById('edit_ec_phone');
       ecName.required = walking;
@@ -290,6 +292,10 @@
         document.getElementById('edit_phone').value = user.phone || '';
         document.getElementById('edit_ec_name').value = user.emergency_contact_name || '';
         document.getElementById('edit_ec_phone').value = user.emergency_contact_phone || '';
+        // Assistants are set up by the organisers, so the walking questions don't apply to them
+        const assistant = user.event_role === 'assistant';
+        document.getElementById('edit_walking_wrap').classList.toggle('hidden', assistant);
+        document.getElementById('edit_planned_wrap').classList.toggle('hidden', assistant);
         document.getElementById('edit_walking_on_day').checked = !!user.walking_on_day;
         document.getElementById('edit_planned_distance_km').value = user.planned_distance_km ? String(parseFloat(user.planned_distance_km)) : '';
         updateEmergencyRequired();

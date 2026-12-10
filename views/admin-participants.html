@@ -46,6 +46,14 @@
         <select id="groupFilter" class="form-control"></select>
       </div>
       <div class="att-filter">
+        <label for="roleFilter">Role on the day</label>
+        <select id="roleFilter" class="form-control">
+          <option value="">Everyone</option>
+          <option value="walker">Walkers</option>
+          <option value="assistant">Assistants</option>
+        </select>
+      </div>
+      <div class="att-filter">
         <label for="walkingFilter">Walking on day</label>
         <select id="walkingFilter" class="form-control">
           <option value="">Everyone</option>
@@ -232,7 +240,15 @@
           <label>Emergency Phone</label>
           <input type="tel" id="editEcPhone" class="form-control">
         </div>
-        <div class="form-check">
+        <div class="form-group">
+          <label for="editEventRole">Role on the day</label>
+          <select id="editEventRole" class="form-control">
+            <option value="walker">Walker</option>
+            <option value="assistant">Assistant (helping, not walking)</option>
+          </select>
+          <div class="form-hint">Assistants are never counted as walkers and have no planned distance.</div>
+        </div>
+        <div class="form-check" id="editWalkingWrap">
           <input type="checkbox" id="editWalkingOnDay">
           <label for="editWalkingOnDay" style="font-weight:400; font-size:0.875rem">Walking on event day</label>
         </div>
@@ -269,7 +285,7 @@
     const NO_GROUP = '__none__';
     const PAGE_SIZE = 50;
 
-    const state = { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', sort: 'group', dir: '', tag: '', completed: '' };
+    const state = { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', sort: 'group', dir: '', tag: '', completed: '', role: '' };
     let rowsById = new Map();
     let lastData = null;
     let allGroups = [];
@@ -284,6 +300,7 @@
       if (state.status !== 'all') p.set('status', state.status);
       if (state.group) p.set('group', state.group);
       if (state.walking) p.set('walking', state.walking);
+      if (state.role) p.set('role', state.role);
       if (state.planned) p.set('planned', state.planned);
       if (state.tag.startsWith('tag:')) p.set('tag', state.tag.slice(4));
       if (state.tag.startsWith('no:')) p.set('no_tag', state.tag.slice(3));
@@ -305,9 +322,10 @@
 
     // --- Rendering -------------------------------------------------------
     function renderSummary(s) {
-      const box = (n, label, cls) => `<div${cls ? ` class="${cls}"` : ''}><strong>${Number(n)}</strong><span>${label}</span></div>`;
+      const box = (n, label, cls) => `<div${cls ? ` class="${cls}"` : ''}><strong>${esc(n)}</strong><span>${label}</span></div>`;
       $('summary').innerHTML =
         box(s.walking_total, 'walking') +
+        (s.assistants_total ? box(`${Number(s.assistants_arrived)}/${Number(s.assistants_total)}`, 'assistants here') : '') +
         box(s.walking_expected, 'yet to arrive', 'att-sum-warn') +
         box(s.walking_on_route, 'checked in', 'att-sum-ok') +
         box(s.walking_checked_out, 'checked out') +
@@ -407,7 +425,9 @@
     }
 
     function nameHtml(r) {
-      const walking = r.walking_on_day ? '' : ' <span class="badge badge-muted" title="Not planning to walk on the day">not walking</span>';
+      const walking = r.event_role === 'assistant'
+        ? ' <span class="badge badge-assist" title="Helping on the day, not walking">assistant</span>'
+        : r.walking_on_day ? '' : ' <span class="badge badge-muted" title="Not planning to walk on the day">not walking</span>';
       const done = r.completed_50k
         ? ` <span class="badge badge-success" title="${r.completed_50k_how === 'other_day' ? 'Completed the 50k on another day' : 'Completed the 50k on the event day'}">50k${r.completed_50k_how === 'other_day' ? ' (other day)' : ''}</span>` : '';
       const tags = r.tags.map(t => `<span class="badge badge-tag" title="${esc([t.tag_date, t.note].filter(Boolean).join(' - '))}">${esc(t.name)}</span>`).join(' ');
@@ -534,6 +554,7 @@
       searchTimer = setTimeout(() => { state.search = e.target.value.trim(); reload(); }, 300);
     });
     $('groupFilter').addEventListener('change', (e) => { state.group = e.target.value; reload(); });
+    $('roleFilter').addEventListener('change', (e) => { state.role = e.target.value; reload(); });
     $('walkingFilter').addEventListener('change', (e) => { state.walking = e.target.value; reload(); });
     $('plannedFilter').addEventListener('change', (e) => { state.planned = e.target.value; reload(); });
     $('completedFilter').addEventListener('change', (e) => { state.completed = e.target.value; reload(); });
@@ -547,8 +568,8 @@
     $('minKm').addEventListener('input', onRange);
     $('maxKm').addEventListener('input', onRange);
     $('clearFilters').addEventListener('click', () => {
-      Object.assign(state, { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', tag: '', completed: '' });
-      $('searchInput').value = ''; $('walkingFilter').value = ''; $('progressMode').value = 'course';
+      Object.assign(state, { page: 1, status: 'all', group: '', walking: '', planned: '', progress: 'course', min: '', max: '', search: '', tag: '', completed: '', role: '' });
+      $('searchInput').value = ''; $('walkingFilter').value = ''; $('roleFilter').value = ''; $('progressMode').value = 'course';
       $('minKm').value = ''; $('maxKm').value = '';
       reload();
     });
@@ -618,6 +639,8 @@
           section('Checked in / on the course', 'att-left-ok', d.on_course, r =>
             r.course_km != null ? `<div class="att-sub">km ${Number(r.course_km).toFixed(1)}${r.nearest_checkpoint ? ' near ' + esc(r.nearest_checkpoint) : ''} &middot; seen ${esc(ago(r.last_ping_at))}</div>`
               : `<div class="att-sub">Checked in ${esc(ago(r.arrived_at))}</div>`) +
+          (d.assistants.length ? section('Assistants', 'att-left-crew', d.assistants, r =>
+            `<div class="att-sub">${esc(STATUS_LABEL[r.status] || r.status)}${r.status === 'checked_in' && r.arrived_at ? ' ' + esc(ago(r.arrived_at)) : ''}</div>`) : '') +
           section('Checked out / finished', 'att-left-done', d.done, r =>
             `<div class="att-sub">${r.status === 'finished' ? 'Finished' : 'Checked out' + (r.checkout_checkpoint ? ' at ' + esc(r.checkout_checkpoint) : '')} ${esc(ago(r.ended_at))}${r.medal_due ? ' &middot; medal due' : ''}</div>`);
       } catch (err) {
@@ -746,6 +769,16 @@
 
     // --- Edit modal ------------------------------------------------------
     let editingRow = null;
+    // Assistants never walk: hide the walking-only fields while "Assistant" is selected
+    function applyEditRole() {
+      const assistant = $('editEventRole').value === 'assistant';
+      $('editWalkingWrap').classList.toggle('hidden', assistant);
+      $('editPlannedDistance').closest('.form-group').classList.toggle('hidden', assistant);
+    }
+    $('editEventRole').addEventListener('change', () => {
+      if ($('editEventRole').value === 'assistant') { $('editWalkingOnDay').checked = false; $('editPlannedDistance').value = ''; }
+      applyEditRole();
+    });
     function fillCheckpoints(sel, preferred) {
       const cps = (lastData && lastData.checkpoints) || [];
       sel.innerHTML = '<option value="">Not specified</option>' + cps.map(c =>
@@ -780,6 +813,8 @@
       $('editPhone').value = p.phone || '';
       $('editEcName').value = p.emergency_contact_name || '';
       $('editEcPhone').value = p.emergency_contact_phone || '';
+      $('editEventRole').value = p.event_role || 'walker';
+      applyEditRole();
       $('editWalkingOnDay').checked = !!p.walking_on_day;
       $('editPlannedDistance').value = p.planned_distance_km ?? '';
       $('editHasFundraisingPage').checked = !!p.has_fundraising_page;
@@ -812,7 +847,8 @@
             phone: $('editPhone').value,
             emergency_contact_name: $('editEcName').value,
             emergency_contact_phone: $('editEcPhone').value,
-            walking_on_day: $('editWalkingOnDay').checked,
+            event_role: $('editEventRole').value,
+            walking_on_day: $('editEventRole').value === 'assistant' ? false : $('editWalkingOnDay').checked,
             planned_distance_km: $('editPlannedDistance').value,
             has_fundraising_page: $('editHasFundraisingPage').checked,
             role: $('editRole').value,

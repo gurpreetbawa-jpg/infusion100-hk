@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS participants (
   event_status  VARCHAR(20),
   checked_in_at TIMESTAMPTZ,
   checked_out_at TIMESTAMPTZ,
-  checkout_checkpoint VARCHAR(100)
+  checkout_checkpoint VARCHAR(100),
+  -- Part played on the day: 'walker' (default) or 'assistant' (support crew, not walking)
+  event_role    VARCHAR(20) NOT NULL DEFAULT 'walker'
 );
 
 -- Admin-managed labels (e.g. "Medal received (50k)"), independent of the day status

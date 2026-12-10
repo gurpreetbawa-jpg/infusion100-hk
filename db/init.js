@@ -142,6 +142,7 @@ async function run() {
     `CREATE INDEX IF NOT EXISTS idx_pings_participant_recorded ON location_pings(participant_id, recorded_at DESC)`,
     `ALTER TABLE participants ADD COLUMN IF NOT EXISTS checked_out_at TIMESTAMPTZ`,
     `ALTER TABLE participants ADD COLUMN IF NOT EXISTS checkout_checkpoint VARCHAR(100)`,
+    `ALTER TABLE participants ADD COLUMN IF NOT EXISTS event_role VARCHAR(20) NOT NULL DEFAULT 'walker'`,
     // Tags (older databases that predate the schema.sql tables)
     `CREATE TABLE IF NOT EXISTS tags (
       id SERIAL PRIMARY KEY, key VARCHAR(50) UNIQUE, name VARCHAR(60) NOT NULL,
